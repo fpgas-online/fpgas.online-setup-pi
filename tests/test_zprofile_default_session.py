@@ -273,3 +273,27 @@ def test_login_without_a_terminal_runs_its_commands(server):
     assert "Not starting tmux!" in result.stderr
     assert server.tmux("list-sessions").returncode != 0, "the login started tmux"
 
+
+def test_login_on_a_terminal_starts_tmux(server):
+    """The whole zprofile, as an interactive ssh login on a pty, attaches to the default group."""
+    server.env["TEST_TMUX_CONF"] = str(TMUX_CONF)
+    env = whole_login_env(server)
+    controller, terminal = pty.openpty()
+    client = subprocess.Popen(
+        ["zsh", "-l"], stdin=terminal, stdout=terminal, stderr=terminal, env=env, start_new_session=True,
+    )
+    os.close(terminal)
+    server.clients.append((client, controller))
+
+    for _ in range(100):
+        clients = server.tmux("list-clients", "-F", "#{session_group} #{session_name}").stdout.split()
+        if clients:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("the login did not start a tmux client")
+
+    group, session = clients
+    assert group == "default"
+    assert session != "default"
+    assert server.tmux("has-session", "-t", "=default").returncode == 0
