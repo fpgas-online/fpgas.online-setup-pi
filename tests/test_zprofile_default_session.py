@@ -234,20 +234,26 @@ def whole_login_env(server):
     """Environment for `zsh -l` running the shipped zprofile as its .zprofile.
 
     `tmux` is a script on PATH, not the zsh function, so that the zprofile's
-    `exec tmux` goes to the private server too. /tmp/ssh is moved under
-    tmp_path.
+    `exec tmux` goes to the private server too. The .zprofile puts the
+    script first on PATH again (a system zshenv may have rewritten PATH) and
+    exits unless `tmux` is the script, so the login never reaches the user's
+    own tmux server. /tmp/ssh is moved under tmp_path.
     """
     bin_dir = server.tmp_path / "bin"
     bin_dir.mkdir()
     wrapper = bin_dir / "tmux"
     wrapper.write_text(
-        f'#!/bin/sh\nexec {shutil.which("tmux")} -L "$TEST_TMUX_SOCKET" -f "${{TEST_TMUX_CONF:-/dev/null}}" "$@"\n'
+        f'#!/bin/sh\nexec {shutil.which("tmux")} -L "${{TEST_TMUX_SOCKET:?}}" -f "${{TEST_TMUX_CONF:-/dev/null}}" "$@"\n'
     )
     wrapper.chmod(0o755)
     zdotdir = server.tmp_path / "zdotdir"
     zdotdir.mkdir()
     zprofile = ZPROFILE.read_text().replace("/tmp/ssh", str(server.tmp_path / "ssh"))
-    (zdotdir / ".zprofile").write_text(zprofile)
+    guard = (
+        f'path=({bin_dir} $path)\n'
+        f'[[ $(command -v tmux) == {wrapper} ]] || {{ print -u2 "tmux is not the test wrapper"; exit 97 }}\n'
+    )
+    (zdotdir / ".zprofile").write_text(guard + zprofile)
     return dict(
         server.env,
         ZDOTDIR=str(zdotdir),
