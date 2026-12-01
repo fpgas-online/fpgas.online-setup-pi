@@ -14,7 +14,8 @@ mkdir -p /tmp/ssh
 #    3.x or "4" on older tmux, and I refer to them as "unnamed sessions") and
 #    a new window is created.
 #  * These "unnamed sessions" are reaped after they no longer have real
-#    terminals connected to them.
+#    terminals connected to them. (Not yet the "default-4" form: see
+#    fpgas.online-setup-pi#21.)
 #  * The "default" session has help listed on window 0. This stops this session
 #    from exiting even after all other windows are closed.
 #
