@@ -46,7 +46,10 @@ for env in `echo $UPDATE_ENV`; do
 	fi
 done
 
-if [[ ( -z "$STY" ) && (( ! -z "$SSH_CONNECTION" ) || ( x"$TERM" == x"xterm-256color" ) || ( x"$TERM" == x"xterm" ) || ( x"$TERM" == x"linux" )) ]]; then
+# Only a login with a terminal starts tmux: `echo cmds | ssh -T host` gives
+# a login zsh with no terminal, where tmux fails ("open terminal failed: not a
+# terminal") and the piped commands would never run.
+if [[ -o interactive && -t 0 && -t 1 && ( -z "$STY" ) && (( ! -z "$SSH_CONNECTION" ) || ( x"$TERM" == x"xterm-256color" ) || ( x"$TERM" == x"xterm" ) || ( x"$TERM" == x"linux" )) ]]; then
 	if ! tmux has-session -t '=default' >/dev/null 2>&1; then
 		# Create the default session that all our windows will be in. If it
 		# was killed or renamed while its group lives on, re-create it in

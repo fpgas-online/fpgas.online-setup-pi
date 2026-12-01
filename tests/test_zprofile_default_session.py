@@ -228,3 +228,24 @@ def test_login_gets_a_live_window_of_its_own(server, default_exists):
     current = server.tmux("display-message", "-p", "-t", f"={session}:", "#{window_id} #{pane_dead}").stdout.split()
     assert current[1] == "0", f"the login's current window {current[0]} is a dead pane"
     assert current[0] not in h
+
+
+def test_login_without_a_terminal_runs_its_commands(server):
+    """`echo cmds | ssh -T host`: a login zsh with no terminal must not exec tmux.
+
+    tmux would fail ("open terminal failed: not a terminal") and the piped
+    commands would never run. The whole zprofile runs as the .zprofile of a
+    login zsh whose stdin is a pipe; /tmp/ssh is moved under tmp_path.
+    """
+    zdotdir = server.tmp_path / "zdotdir"
+    zdotdir.mkdir()
+    zprofile = ZPROFILE.read_text().replace("/tmp/ssh", str(server.tmp_path / "ssh"))
+    (zdotdir / ".zprofile").write_text(TMUX_FUNCTION + zprofile)
+    env = dict(server.env, ZDOTDIR=str(zdotdir), SSH_CONNECTION="192.0.2.1 50000 192.0.2.2 22")
+
+    result = subprocess.run(
+        ["zsh", "-l"], input="echo piped-commands-ran\n", env=env, capture_output=True, text=True, timeout=30,
+    )
+
+    assert "piped-commands-ran" in result.stdout, result.stdout + result.stderr
+    assert server.tmux("list-sessions").returncode != 0, "the login started tmux"
