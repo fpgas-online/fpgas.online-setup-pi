@@ -230,22 +230,46 @@ def test_login_gets_a_live_window_of_its_own(server, default_exists):
     assert current[0] not in h
 
 
+def whole_login_env(server):
+    """Environment for `zsh -l` running the shipped zprofile as its .zprofile.
+
+    `tmux` is a script on PATH, not the zsh function, so that the zprofile's
+    `exec tmux` goes to the private server too. /tmp/ssh is moved under
+    tmp_path.
+    """
+    bin_dir = server.tmp_path / "bin"
+    bin_dir.mkdir()
+    wrapper = bin_dir / "tmux"
+    wrapper.write_text(
+        f'#!/bin/sh\nexec {shutil.which("tmux")} -L "$TEST_TMUX_SOCKET" -f "${{TEST_TMUX_CONF:-/dev/null}}" "$@"\n'
+    )
+    wrapper.chmod(0o755)
+    zdotdir = server.tmp_path / "zdotdir"
+    zdotdir.mkdir()
+    zprofile = ZPROFILE.read_text().replace("/tmp/ssh", str(server.tmp_path / "ssh"))
+    (zdotdir / ".zprofile").write_text(zprofile)
+    return dict(
+        server.env,
+        ZDOTDIR=str(zdotdir),
+        PATH=f"{bin_dir}:{server.env['PATH']}",
+        SSH_CONNECTION="192.0.2.1 50000 192.0.2.2 22",
+    )
+
+
 def test_login_without_a_terminal_runs_its_commands(server):
     """`echo cmds | ssh -T host`: a login zsh with no terminal must not exec tmux.
 
     tmux would fail ("open terminal failed: not a terminal") and the piped
-    commands would never run. The whole zprofile runs as the .zprofile of a
-    login zsh whose stdin is a pipe; /tmp/ssh is moved under tmp_path.
+    commands would never run. The zprofile's own messages go to stderr, so
+    stdout is only the commands' output.
     """
-    zdotdir = server.tmp_path / "zdotdir"
-    zdotdir.mkdir()
-    zprofile = ZPROFILE.read_text().replace("/tmp/ssh", str(server.tmp_path / "ssh"))
-    (zdotdir / ".zprofile").write_text(TMUX_FUNCTION + zprofile)
-    env = dict(server.env, ZDOTDIR=str(zdotdir), SSH_CONNECTION="192.0.2.1 50000 192.0.2.2 22")
+    env = whole_login_env(server)
 
     result = subprocess.run(
         ["zsh", "-l"], input="echo piped-commands-ran\n", env=env, capture_output=True, text=True, timeout=30,
     )
 
-    assert "piped-commands-ran" in result.stdout, result.stdout + result.stderr
+    assert result.stdout == "piped-commands-ran\n", result.stdout + result.stderr
+    assert "Not starting tmux!" in result.stderr
     assert server.tmux("list-sessions").returncode != 0, "the login started tmux"
+
