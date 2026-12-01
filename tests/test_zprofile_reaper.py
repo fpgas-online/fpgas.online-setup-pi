@@ -347,3 +347,12 @@ def test_reaper_kills_an_abandoned_login_and_default_keeps_its_windows(tmp_path,
     assert result.returncode == 0, result.stderr
     assert sessions(socket) == {"default"}, result.stderr
     assert tmux(socket, "list-windows", "-t", "=default", "-F", "#{window_name}", env=env).split() == ["h", "job"]
+
+
+def test_reaper_is_quiet_when_default_is_missing(tmp_path, server):
+    """If default could not be created (here: no server at all), the reaper prints nothing."""
+    _, env, _ = server
+
+    result = run_reaper(tmp_path, env)
+
+    assert result.stdout + result.stderr == ""

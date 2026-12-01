@@ -77,8 +77,11 @@ if [[ -o interactive && -t 0 && -t 1 && ( -z "$STY" ) && (( ! -z "$SSH_CONNECTIO
 	# its windows is also linked into the session default. (A re-created
 	# default can rejoin the old group with only its own window h, while the
 	# old windows live only in the login sessions; those are all kept.)
-	if [[ "$(tmux display-message -p -t '=default:' '#{session_group}')" == default ]]; then
-		for reap in ${(f)"$(tmux list-sessions -F '#{session_id} #{session_name}' -f '#{&&:#{==:#{session_group},default},#{&&:#{!=:#{session_name},default},#{==:#{session_attached},0}}}')"}; do
+	# The group check below only skips work: display-message falls back to
+	# another session when default is missing. Its errors (no server) are
+	# captured, not shown, and never equal "default".
+	if [[ "$(tmux display-message -p -t '=default:' '#{session_group}' 2>&1)" == default ]]; then
+		for reap in ${(f)"$(tmux list-sessions -F '#{session_id} #{session_name}' -f '#{&&:#{==:#{session_group},default},#{&&:#{!=:#{session_name},default},#{==:#{session_attached},0}}}' 2>&1)"}; do
 			reap_id=${reap%% *}
 			reap_name=${reap#* }
 			[[ $reap_id == '$'<-> && ( $reap_name == "default-${reap_id#?}" || $reap_name == "${reap_id#?}" ) ]] || continue
