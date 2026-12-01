@@ -1,7 +1,7 @@
 #!/bin/zsh
 
 # We store the ssh connection multiplexer sockets in this directory.
-mkdir /tmp/ssh
+mkdir -p /tmp/ssh
 
 # This setup is designed so that you can "use tmux as your shell" but still
 # preserve support for rsync and scp. Instead we set zsh as our shell and have
@@ -14,7 +14,8 @@ mkdir /tmp/ssh
 #    3.x or "4" on older tmux, and I refer to them as "unnamed sessions") and
 #    a new window is created.
 #  * These "unnamed sessions" are reaped after they no longer have real
-#    terminals connected to them.
+#    terminals connected to them. (Not yet the "default-4" form: see
+#    fpgas.online-setup-pi#21.)
 #  * The "default" session has help listed on window 0. This stops this session
 #    from exiting even after all other windows are closed.
 #
@@ -45,7 +46,10 @@ for env in `echo $UPDATE_ENV`; do
 	fi
 done
 
-if [[ ( -z "$STY" ) && (( ! -z "$SSH_CONNECTION" ) || ( x"$TERM" == x"xterm-256color" ) || ( x"$TERM" == x"xterm" ) || ( x"$TERM" == x"linux" )) ]]; then
+# Only a login with a terminal starts tmux: `echo cmds | ssh -T host` gives
+# a login zsh with no terminal, where tmux fails ("open terminal failed: not a
+# terminal") and the piped commands would never run.
+if [[ -o interactive && -t 0 && -t 1 && ( -z "$STY" ) && (( ! -z "$SSH_CONNECTION" ) || ( x"$TERM" == x"xterm-256color" ) || ( x"$TERM" == x"xterm" ) || ( x"$TERM" == x"linux" )) ]]; then
 	if ! tmux has-session -t '=default' >/dev/null 2>&1; then
 		# Create the default session that all our windows will be in. If it
 		# was killed or renamed while its group lives on, re-create it in
