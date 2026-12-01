@@ -14,8 +14,7 @@ mkdir -p /tmp/ssh
 #    3.x or "4" on older tmux, and I refer to them as "unnamed sessions") and
 #    a new window is created.
 #  * These "unnamed sessions" are reaped after they no longer have real
-#    terminals connected to them. (Not yet the "default-4" form: see
-#    fpgas.online-setup-pi#21.)
+#    terminals connected to them.
 #  * The "default" session has help listed on window 0. This stops this session
 #    from exiting even after all other windows are closed.
 #
@@ -74,32 +73,26 @@ if [[ -o interactive && -t 0 && -t 1 && ( -z "$STY" ) && (( ! -z "$SSH_CONNECTIO
 	# the group of "default" (other than "default" itself) with no client.
 	# tmux names a login's session after its session id ($4 is "default-4" on
 	# tmux 3.x, "4" on older tmux); a session renamed to anything else is kept.
-	# Reap only while the session default itself is in that group (if it was
-	# killed or renamed, the login sessions hold the group's windows), and never
-	# a session holding a window no other session has: reaping closes no window.
+	# Reaping never closes a window: a session is killed only if every one of
+	# its windows is also linked into the session default. (A re-created
+	# default can rejoin the old group with only its own window h, while the
+	# old windows live only in the login sessions; those are all kept.)
 	if [[ "$(tmux display-message -p -t '=default:' '#{session_group}')" == default ]]; then
 		for reap in ${(f)"$(tmux list-sessions -F '#{session_id} #{session_name}' -f '#{&&:#{==:#{session_group},default},#{&&:#{!=:#{session_name},default},#{==:#{session_attached},0}}}')"}; do
 			reap_id=${reap%% *}
 			reap_name=${reap#* }
 			[[ $reap_id == '$'<-> && ( $reap_name == "default-${reap_id#?}" || $reap_name == "${reap_id#?}" ) ]] || continue
-			# One line per window, listing the sessions it is in (a session
-			# twice if the window is linked into it twice): a line naming only
-			# this session is a window no other session has. An error (another
-			# login reaped the session first) names no session.
-			reap_keep=
-			for reap_window in ${(f)"$(tmux list-windows -t "$reap_id" -F '#{window_linked_sessions_list}' 2>&1)"}; do
-				if [[ ${(j:,:)${(u)${(s:,:)reap_window}}} == "$reap_name" ]]; then
-					reap_keep=1
-					break
-				fi
-			done
-			[[ -n $reap_keep ]] && continue
-			# Check that nobody attached and kill in one server command, so a
-			# client attaching in between is not detached; quietly, as a racing
-			# login may have reaped it already. A suspended client (C-z) counts
-			# as not attached, as it did before: its session is reaped, while
-			# its windows live on in the group.
-			tmux if-shell -F -t "$reap_id" '#{==:#{session_attached},0}' "kill-session -t '$reap_id'" >/dev/null 2>&1
+			# The whole rule is checked in the same server command as the
+			# kill, so neither a client attaching nor another login reaping
+			# in between can make it wrong: no client attached, and no window
+			# (#{W:...}) missing "default" from the sessions it is linked into.
+			# A comma inside the format is written #, or tmux splits the
+			# argument there. Quietly, as a racing login may have reaped the
+			# session already. tmux does not count suspended (C-z),
+			# control-mode (-C) or ignore-size clients in session_attached, so
+			# a session with only such clients is reaped, as before; its
+			# windows live on in default.
+			tmux if-shell -F -t "$reap_id" '#{&&:#{==:#{session_attached},0},#{==:#{W:#{?#{m/r:(^|#,)default(#,|$),#{window_linked_sessions_list}},,x}},}}' "kill-session -t '$reap_id'" >/dev/null 2>&1
 		done
 	fi
 	# Join the group of default and start a new window: the login would

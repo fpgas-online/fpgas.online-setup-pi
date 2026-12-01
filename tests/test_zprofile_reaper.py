@@ -9,9 +9,10 @@ sessions it should.
 
 The rule: only while the session `default` itself is in the group, kill a
 session only when it is in the `default` group, is not `default` itself,
-still has the name tmux gave it, holds no window that no other session has,
-and has no client attached when the kill reaches the server. A session the
-user renamed is kept, as the zprofile's header promises.
+still has the name tmux gave it, and, checked in the same server command as
+the kill, has no client attached and no window that is not also linked into
+`default`. A session the user renamed is kept, as the zprofile's header
+promises.
 
 The test runs the zprofile's own reaper lines under zsh: from the "# Reap"
 comment up to but not including the `exec tmux new-session` line (which would
@@ -203,8 +204,8 @@ def test_reaper_never_closes_a_window(tmp_path, server):
     """A re-created default joins the old group on the next login without its windows.
 
     tmux reuses the group named default for it, but the re-created default only
-    has its own window h; the old windows live only in the login sessions. Reaping
-    them all would close the job window, so the last one holding it is kept.
+    has its own window h; the old windows live only in the login sessions. In
+    this degraded state no login session is reaped, so no window is closed.
     """
     socket, env, _ = server
     tmux(socket, "new-session", "-d", "-s", "default", "-n", "h", env=env)
@@ -220,8 +221,7 @@ def test_reaper_never_closes_a_window(tmp_path, server):
 
     assert result.returncode == 0, result.stderr
     assert "job" in windows(socket), result.stderr
-    left = sessions(socket) - {"default"}
-    assert len(left) == 1 and left <= {old, joined}, left
+    assert sessions(socket) == {"default", old, joined}, result.stderr
 
 
 # The wrapped function: the private server, as TMUX_FUNCTION's.
@@ -249,22 +249,25 @@ tmux() {
 """
 
 
-# Before the reaper's `list-windows -t <session>`, another login reaps it.
+# Just before the reaper's if-shell, another login reaps its target.
 REAPED_MEANWHILE = TMUX_REAL + r"""
 tmux() {
-	[[ $1 == list-windows ]] && tmux_real kill-session -t "$3"
+	[[ $1 == if-shell ]] && tmux_real kill-session -t "${@[${@[(i)-t]}+1]}"
 	tmux_real "$@"
 }
 """
 
-# `list-windows -t <session> -F '#{window_linked_sessions_list}'` reports a
-# window linked twice into that session and into no other.
-LINKED_TWICE = TMUX_REAL + r"""
+# Two logins reaping at once: just before this login's first if-shell, the
+# other login kills every other login session of the group, as the old rule
+# (a window-uniqueness check separate from the kill) let it do.
+OTHER_LOGIN_REAPS_MEANWHILE = TMUX_REAL + r"""
 tmux() {
-	if [[ $1 == list-windows ]]; then
-		local name=$(tmux_real display-message -p -t "$3:" '#{session_name}')
-		print -r -- "$name,$name"
-		return
+	if [[ $1 == if-shell && -z $reaped ]]; then
+		reaped=1
+		local target=${@[${@[(i)-t]}+1]} id
+		for id in $(tmux_real list-sessions -F '#{session_id}' -f '#{&&:#{==:#{session_group},default},#{!=:#{session_name},default}}'); do
+			[[ $id == $target ]] || tmux_real kill-session -t "$id"
+		done
 	fi
 	tmux_real "$@"
 }
@@ -294,12 +297,53 @@ def test_reaper_is_quiet_when_another_login_reaped_first(tmp_path, server):
     assert sessions(socket) == {"default"}
 
 
-def test_reaper_keeps_a_window_linked_twice_into_only_this_session(tmp_path, server):
+def degraded_group(socket, env):
+    """default re-created and rejoined: the job window lives only in three login sessions."""
+    tmux(socket, "new-session", "-d", "-s", "default", "-n", "h", env=env)
+    a = login_session(socket, env)
+    tmux(socket, "new-window", "-d", "-t", a, "-n", "job", env=env)
+    b = login_session(socket, env)
+    tmux(socket, "kill-session", "-t", "=default", env=env)
+    tmux(socket, "new-session", "-d", "-s", "default", "-n", "h", env=env)
+    j = login_session(socket, env)
+    assert tmux(socket, "list-windows", "-t", "=default", "-F", "#{window_name}", env=env).split() == ["h"]
+    for session in (a, b, j):
+        assert "job" in tmux(socket, "list-windows", "-t", f"={session}", "-F", "#{window_name}", env=env)
+    return {a, b, j}
+
+
+def test_reaper_degraded_group_kills_nothing(tmp_path, server):
+    socket, env, _ = server
+    logins = degraded_group(socket, env)
+
+    result = run_reaper(tmp_path, env)
+
+    assert result.returncode == 0, result.stderr
+    assert sessions(socket) == {"default"} | logins, result.stderr
+    assert "job" in windows(socket)
+
+
+def test_two_reapers_at_once_never_close_a_window(tmp_path, server):
+    """Another login reaps the other holders of job between this login's checks and kill."""
+    socket, env, _ = server
+    logins = degraded_group(socket, env)
+
+    result = run_reaper(tmp_path, env, OTHER_LOGIN_REAPS_MEANWHILE)
+
+    assert result.returncode == 0, result.stderr
+    assert "job" in windows(socket), result.stderr
+    left = sessions(socket) - {"default"}
+    assert len(left) == 1 and left <= logins, left
+
+
+def test_reaper_kills_an_abandoned_login_and_default_keeps_its_windows(tmp_path, server):
     socket, env, _ = server
     tmux(socket, "new-session", "-d", "-s", "default", "-n", "h", env=env)
     login = login_session(socket, env)
+    tmux(socket, "new-window", "-d", "-t", f"={login}:", "-n", "job", env=env)
 
-    result = run_reaper(tmp_path, env, LINKED_TWICE)
+    result = run_reaper(tmp_path, env)
 
     assert result.returncode == 0, result.stderr
-    assert sessions(socket) == {"default", login}, result.stderr
+    assert sessions(socket) == {"default"}, result.stderr
+    assert tmux(socket, "list-windows", "-t", "=default", "-F", "#{window_name}", env=env).split() == ["h", "job"]
