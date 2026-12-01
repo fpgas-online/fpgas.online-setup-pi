@@ -24,8 +24,8 @@ mkdir -p /tmp/ssh
 # something) rename the session from the name tmux gave it to something human
 # usable.
 
-if tmux -V; then
-	echo "tmux found!"
+if tmux -V >&2; then
+	echo "tmux found!" >&2
 else
 	exec bash -l
 fi
@@ -103,6 +103,6 @@ if [[ -o interactive && -t 0 && -t 1 && ( -z "$STY" ) && (( ! -z "$SSH_CONNECTIO
 	# pane is dead (send-keys C-c above ended its tail).
 	exec tmux new-session -t default \; new-window
 else
-        echo "Not starting tmux!"
-	echo "STY='$STY' SSH_CONNECTION='$SSH_CONNECTION' TERM='$TERM'"
+        echo "Not starting tmux!" >&2
+	echo "STY='$STY' SSH_CONNECTION='$SSH_CONNECTION' TERM='$TERM'" >&2
 fi
