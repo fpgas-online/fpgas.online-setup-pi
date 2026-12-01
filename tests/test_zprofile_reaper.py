@@ -257,6 +257,14 @@ tmux() {
 }
 """
 
+# Just before the reaper's if-shell, the user renames its target.
+RENAMED_MEANWHILE = TMUX_REAL + r"""
+tmux() {
+	[[ $1 == if-shell ]] && tmux_real rename-session -t "${@[${@[(i)-t]}+1]}" my-tiles
+	tmux_real "$@"
+}
+"""
+
 # Two logins reaping at once: just before this login's first if-shell, the
 # other login kills every other login session of the group, as the old rule
 # (a window-uniqueness check separate from the kill) let it do.
@@ -356,3 +364,15 @@ def test_reaper_is_quiet_when_default_is_missing(tmp_path, server):
     result = run_reaper(tmp_path, env)
 
     assert result.stdout + result.stderr == ""
+
+
+def test_reaper_keeps_a_session_renamed_meanwhile(tmp_path, server):
+    """The name check and the kill are one server command."""
+    socket, env, _ = server
+    tmux(socket, "new-session", "-d", "-s", "default", "-n", "h", env=env)
+    login_session(socket, env)
+
+    result = run_reaper(tmp_path, env, RENAMED_MEANWHILE)
+
+    assert result.returncode == 0, result.stderr
+    assert sessions(socket) == {"default", "my-tiles"}, result.stderr

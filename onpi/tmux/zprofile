@@ -81,21 +81,20 @@ if [[ -o interactive && -t 0 && -t 1 && ( -z "$STY" ) && (( ! -z "$SSH_CONNECTIO
 	# another session when default is missing. Its errors (no server) are
 	# captured, not shown, and never equal "default".
 	if [[ "$(tmux display-message -p -t '=default:' '#{session_group}' 2>&1)" == default ]]; then
-		for reap in ${(f)"$(tmux list-sessions -F '#{session_id} #{session_name}' -f '#{&&:#{==:#{session_group},default},#{&&:#{!=:#{session_name},default},#{==:#{session_attached},0}}}' 2>&1)"}; do
-			reap_id=${reap%% *}
-			reap_name=${reap#* }
-			[[ $reap_id == '$'<-> && ( $reap_name == "default-${reap_id#?}" || $reap_name == "${reap_id#?}" ) ]] || continue
+		for reap_id in ${(f)"$(tmux list-sessions -F '#{session_id}' -f '#{&&:#{==:#{session_group},default},#{&&:#{!=:#{session_name},default},#{==:#{session_attached},0}}}' 2>&1)"}; do
+			[[ $reap_id == '$'<-> ]] || continue
 			# The whole rule is checked in the same server command as the
-			# kill, so neither a client attaching nor another login reaping
-			# in between can make it wrong: no client attached, and no window
-			# (#{W:...}) missing "default" from the sessions it is linked into.
-			# A comma inside the format is written #, or tmux splits the
-			# argument there. Quietly, as a racing login may have reaped the
-			# session already. tmux does not count suspended (C-z),
-			# control-mode (-C) or ignore-size clients in session_attached, so
-			# a session with only such clients is reaped, as before; its
-			# windows live on in default.
-			tmux if-shell -F -t "$reap_id" '#{&&:#{==:#{session_attached},0},#{==:#{W:#{?#{m/r:(^|#,)default(#,|$),#{window_linked_sessions_list}},,x}},}}' "kill-session -t '$reap_id'" >/dev/null 2>&1
+			# kill, so neither a client attaching, a rename nor another login
+			# reaping in between can make it wrong: no client attached; still
+			# the name tmux gave it ("$" + name is the id, or the name is
+			# "default-" + the id without its "$"); and no window (#{W:...})
+			# missing "default" from the sessions it is linked into. A comma
+			# inside the format is written #, or tmux splits the argument
+			# there. Quietly, as a racing login may have reaped the session
+			# already. tmux does not count suspended (C-z) clients in
+			# session_attached, so a session with only such clients is
+			# reaped, as before; its windows live on in default.
+			tmux if-shell -F -t "$reap_id" '#{&&:#{==:#{session_attached},0},#{&&:#{||:#{==:$#{session_name},#{session_id}},#{==:#{session_name},default-#{s/^.//:session_id}}},#{==:#{W:#{?#{m/r:(^|#,)default(#,|$),#{window_linked_sessions_list}},,x}},}}}' "kill-session -t '$reap_id'" >/dev/null 2>&1
 		done
 	fi
 	# Join the group of default and start a new window: the login would
