@@ -1,7 +1,7 @@
 #!/bin/zsh
 
 # We store the ssh connection multiplexer sockets in this directory.
-mkdir /tmp/ssh
+mkdir -p /tmp/ssh
 
 # This setup is designed so that you can "use tmux as your shell" but still
 # preserve support for rsync and scp. Instead we set zsh as our shell and have
@@ -9,21 +9,24 @@ mkdir /tmp/ssh
 #
 # How does this tmux setup work?
 #  * There is one "default" session called default.
-#  * When you connect you clone the "default" session (your session will be
-#    given a numeric ID and I refer to them as "unnamed sessions") and a new
-#    window is created.
+#  * When you connect you clone the "default" session (your session joins its
+#    session group; tmux names it after its session id, "default-4" on tmux
+#    3.x or "4" on older tmux, and I refer to them as "unnamed sessions") and
+#    a new window is created.
 #  * These "unnamed sessions" are reaped after they no longer have real
-#    terminals connected to them.
+#    terminals connected to them. (Not yet the "default-4" form: see
+#    fpgas.online-setup-pi#21.)
 #  * The "default" session has help listed on window 0. This stops this session
 #    from exiting even after all other windows are closed.
 #
 # This means that all sessions will have the same windows in them.
 #
 # If I want to keep a session around (because I have a nice tiled setup or
-# something) rename the session from a numeric ID to something human usable.
+# something) rename the session from the name tmux gave it to something human
+# usable.
 
-if tmux -V; then
-	echo "tmux found!"
+if tmux -V >&2; then
+	echo "tmux found!" >&2
 else
 	exec bash -l
 fi
@@ -43,19 +46,39 @@ for env in `echo $UPDATE_ENV`; do
 	fi
 done
 
-if [[ ( -z "$STY" ) && (( ! -z "$SSH_CONNECTION" ) || ( x"$TERM" == x"xterm-256color" ) || ( x"$TERM" == x"xterm" ) || ( x"$TERM" == x"linux" )) ]]; then
-        if ! tmux has-session -t default; then
-	else
-		# Create the default session that all our windows will be in...
-		tmux new-session -d -s default -n h "tail -f ~/.tmux-help" \; setw remain-on-exit\; send-keys C-c
-        fi
+# Only a login with a terminal starts tmux: `echo cmds | ssh -T host` gives
+# a login zsh with no terminal, where tmux fails ("open terminal failed: not a
+# terminal") and the piped commands would never run.
+if [[ -o interactive && -t 0 && -t 1 && ( -z "$STY" ) && (( ! -z "$SSH_CONNECTION" ) || ( x"$TERM" == x"xterm-256color" ) || ( x"$TERM" == x"xterm" ) || ( x"$TERM" == x"linux" )) ]]; then
+	if ! tmux has-session -t '=default' >/dev/null 2>&1; then
+		# Create the default session that all our windows will be in. If it
+		# was killed or renamed while its group lives on, re-create it in
+		# that group, so it has the group's windows again. Quietly: two
+		# logins racing here make one "duplicate session". The member is a
+		# session id ($N); list-sessions' errors (no server yet after boot)
+		# do not match that and are dropped.
+		default_member=
+		for line in ${(f)"$(tmux list-sessions -F '#{session_id}' -f '#{==:#{session_group},default}' 2>&1)"}; do
+			if [[ $line == '$'<-> ]]; then
+				default_member=$line
+				break
+			fi
+		done
+		if [[ -n $default_member ]]; then
+			tmux new-session -d -s default -t "$default_member" >/dev/null 2>&1
+		else
+			tmux new-session -d -s default -n h "tail -f ~/.tmux-help" \; setw remain-on-exit\; send-keys C-c >/dev/null 2>&1
+		fi
+	fi
 	# Reap any unamed sessions which don't have anything attached
 	for session in `tmux list-sessions | grep -v attached | grep '^[0-9]*:' | sed -e's/:.*//'`; do
 		tmux kill-session -t $session;
 	done
-	# Start a new window.
-	exec tmux new-session -t default\;
+	# Join the group of default and start a new window: the login would
+	# otherwise land on the group's first window, the help window h, whose
+	# pane is dead (send-keys C-c above ended its tail).
+	exec tmux new-session -t default \; new-window
 else
-        echo "Not starting tmux!"
-	echo "STY='$STY' SSH_CONNECTION='$SSH_CONNECTION' TERM='$TERM'"
+        echo "Not starting tmux!" >&2
+	echo "STY='$STY' SSH_CONNECTION='$SSH_CONNECTION' TERM='$TERM'" >&2
 fi
