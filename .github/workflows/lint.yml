@@ -25,6 +25,27 @@ jobs:
         env:
           ZPROFILE_TESTS_REQUIRED: "1"
         run: uv run --with pytest pytest tests/ -v
+  zprofile-debian:
+    # The zprofile tests on the tmux the Pi roots ship: bookworm 3.3a,
+    # trixie 3.5a (ubuntu-latest above has 3.4).
+    runs-on: ubuntu-latest
+    container: debian:${{ matrix.debian }}
+    strategy:
+      matrix:
+        debian: [bookworm, trixie]
+    steps:
+      - name: Install zsh, tmux and python3
+        run: |
+          apt-get update
+          apt-get install -y zsh tmux python3 ca-certificates
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Run the zprofile tests
+        env:
+          ZPROFILE_TESTS_REQUIRED: "1"
+        run: |
+          tmux -V
+          uv run --python /usr/bin/python3 --with pytest pytest tests/test_zprofile*.py -v
   fleet-mqtt:
     # The fleet scripts against a real broker and each paho-mqtt the Pi roots
     # ship: bookworm 1.6.1 has no CallbackAPIVersion, trixie has 2.x.
