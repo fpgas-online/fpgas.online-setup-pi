@@ -1,0 +1,14 @@
+# ~/.bash_profile: a login shell with bash as the account's shell.
+#
+# A login on a terminal (ssh, the web terminal) goes to the shared tmux
+# session: zsh runs .zprofile, which starts tmux. Everything else stays in
+# this bash: a shell inside tmux, `ssh host < script`, and a login that
+# .zprofile sends back because tmux cannot use its terminal.
+# `ssh host command` is no login and does not read this file.
+if [[ $- == *i* && -t 0 && -t 1 && -z $TMUX && -z $NO_SHARED_SESSION ]] && command -v zsh >/dev/null; then
+	NO_SHARED_SESSION=1 exec zsh -l
+fi
+# bash reads only the first of .bash_profile and .profile.
+if [ -f ~/.profile ]; then
+	. ~/.profile
+fi

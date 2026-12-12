@@ -24,9 +24,22 @@ mkdir -p /tmp/ssh
 # something) rename the session from the name tmux gave it to something human
 # usable.
 
+# A login that gets no tmux gets bash. NO_SHARED_SESSION: .bash_profile would
+# come straight back here otherwise.
+export NO_SHARED_SESSION=1
+
 if tmux -V >&2; then
 	echo "tmux found!" >&2
 else
+	exec bash -l
+fi
+
+# tmux ends at once on a terminal it cannot draw on, and the login with it.
+# That is any terminal this machine has no description of (kitty, foot,
+# wezterm and ghostty, on bookworm) and TERM=dumb.
+if [[ -t 0 && -t 1 ]] && ! { tput clear && tput cup 0 0 } >/dev/null 2>&1; then
+	echo "This machine does not know the terminal '$TERM', so you are not in the shared tmux session." >&2
+	echo "To join it, log in with: TERM=xterm-256color ssh ..." >&2
 	exec bash -l
 fi
 
@@ -104,4 +117,5 @@ if [[ -o interactive && -t 0 && -t 1 && ( -z "$STY" ) && (( ! -z "$SSH_CONNECTIO
 else
         echo "Not starting tmux!" >&2
 	echo "STY='$STY' SSH_CONNECTION='$SSH_CONNECTION' TERM='$TERM'" >&2
+	exec bash -l
 fi

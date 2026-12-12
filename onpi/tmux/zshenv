@@ -1,8 +1,0 @@
-# zsh is the login shell only to start tmux (see .zprofile); the shell people
-# use is bash. So a command given to ssh (`ssh pi@host 'rm -f Uploads/*.bit'`,
-# scp, sftp) runs in bash as well. zsh would refuse a wildcard that matches
-# nothing, and does not split unquoted variables into words.
-# SHLVL 1: the shell sshd started, not a `zsh -c` somebody runs.
-if [[ -n $SSH_CONNECTION && $SHLVL == 1 && -n $ZSH_EXECUTION_STRING && ! -o interactive ]]; then
-	exec bash -c "$ZSH_EXECUTION_STRING"
-fi
