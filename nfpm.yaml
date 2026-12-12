@@ -49,6 +49,8 @@ contents:
   # --- tmux / shell configs (onpi/tmux/) ---
   - src: onpi/tmux/zshrc
     dst: /etc/skel/.zshrc
+  - src: onpi/tmux/zshenv
+    dst: /etc/skel/.zshenv
   - src: onpi/tmux/zprofile
     dst: /etc/skel/.zprofile
   - src: onpi/tmux/tmux.conf
