@@ -100,6 +100,20 @@ def test_a_health_of_another_shape_is_not_read(monkeypatch, health):
     assert collect.fpga_section(NO_HARDWARE, "http://bridge") == {"tt_board_present": None, "boards": []}
 
 
+def test_a_root_that_does_not_start_the_bridge_says_nothing_of_it(tmp_path, monkeypatch, stale):
+    """Only a site with TT boards enables it: elsewhere "not read" would stand for ever."""
+    root, wants = tmp_path / "root", "etc/systemd/system/multi-user.target.wants"
+    shutil.copytree(ROOT, root)
+    assert "tt_board_present" not in collect.document(root=root, site="ps1")["fpga"]
+    (root / wants).mkdir(parents=True)
+    (root / wants / "fpgas-tt.service").symlink_to("/lib/systemd/system/fpgas-tt.service")  # as in an NFS root
+    bridge(monkeypatch, None)
+    assert collect.document(root=root, site="welland")["fpga"]["tt_board_present"] is None
+    (root / wants / "fpgas-tt.service").unlink()
+    stale(wants)
+    assert collect.document(root=root, site="welland")["fpga"]["tt_board_present"] is None
+
+
 def test_boards_are_not_read_when_the_buses_were_not(monkeypatch):
     bridge(monkeypatch, {"board": {"present": False}})
     for bus in ("usb", "pcie"):
@@ -274,6 +288,7 @@ def test_an_ip_that_answers_something_else_is_null(monkeypatch, output):
 
 
 def test_a_fault_is_said_when_it_starts_and_when_it_ends_not_at_every_collection(monkeypatch, capsys):
+    monkeypatch.setattr(collect, "_runs_tt_bridge", lambda root: True)
     bridge(monkeypatch, None)
     for _ in range(3):
         collect.document(root=ROOT, site="welland")

@@ -269,8 +269,6 @@ def peripherals_section(root):
 
 def _tt_health(tt_url):
     """The TT bridge's /health (fpgas.online-tt, server.py)."""
-    if not tt_url:
-        raise NotRead("no TT bridge to ask")
     try:
         with urllib.request.urlopen(f"{tt_url}/health", timeout=2) as resp:
             return json.load(resp)
@@ -295,12 +293,16 @@ def _tt_boards(tt_url):
 def fpga_section(peripherals, tt_url):
     """tt_board_present is the bridge's word, null when it gave none: it
     starts only after the boot check, so every boot begins with null. Then
-    `boards` has every other board, and may lack a TT board."""
-    try:
-        tt_boards = _tt_boards(tt_url)
-    except NotRead as exc:
-        tt_boards = None
-        _faults["fpga.tt_board_present"] = str(exc)
+    `boards` has every other board, and may lack a TT board. `tt_url` is
+    None on a Pi that runs no bridge: nobody is asked, and it is left out."""
+    tt_boards, said = [], {}
+    if tt_url:
+        try:
+            tt_boards = _tt_boards(tt_url)
+        except NotRead as exc:
+            tt_boards = None
+            _faults["fpga.tt_board_present"] = str(exc)
+        said["tt_board_present"] = None if tt_boards is None else bool(tt_boards)
 
     def boards():
         if peripherals["usb"] is None or peripherals["pcie"] is None:
@@ -319,8 +321,16 @@ def fpga_section(peripherals, tt_url):
         # only one board can have a null id (the one TT board), so no two compare None
         return sorted(found, key=lambda b: (b["kind"], sorted(b["ids"].items())))
 
-    return {"tt_board_present": None if tt_boards is None else bool(tt_boards),
-            **_section("fpga", {"boards": boards})}
+    return {**said, **_section("fpga", {"boards": boards})}
+
+
+def _runs_tt_bridge(root):
+    """Whether this root starts the TT bridge: only a site that has TT boards
+    enables it (fpgas.online-infra, roles/fixpi/tasks/tt-site.yml)."""
+    try:
+        return bool(_names(root, "etc/systemd/system/multi-user.target.wants", "fpgas-tt.service"))
+    except NotRead:
+        return True  # ask it: no answer is then said as null
 
 
 def document(root="/", site="", hostname="", tt_url="http://127.0.0.1:8765"):
@@ -332,7 +342,7 @@ def document(root="/", site="", hostname="", tt_url="http://127.0.0.1:8765"):
         "software": software_section(root),
         "connection": connection_section(root, site, hostname),
         "peripherals": peripherals,
-        "fpga": fpga_section(peripherals, tt_url),
+        "fpga": fpga_section(peripherals, tt_url if _runs_tt_bridge(root) else None),
     }
     _say_faults()
     return doc

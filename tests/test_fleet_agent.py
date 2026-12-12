@@ -258,6 +258,63 @@ def test_the_tt_bridge_not_up_yet_does_not_hold_up_the_start():
     assert docs == [NO_BRIDGE, FULL] and fleet_agent.START_RETRY_SECONDS not in slept
 
 
+def test_a_passing_fault_does_not_show_while_the_tt_bridge_is_not_up_yet():
+    gap = {**GAP, "fpga": {"tt_board_present": None}}
+    docs, _ = registered([NO_BRIDGE, gap, gap, NO_BRIDGE, FULL], uptime=120)
+    assert docs == [NO_BRIDGE, FULL]
+
+
+def test_a_tt_bridge_that_goes_away_later_is_a_fault_like_any_other():
+    docs, _ = registered([FULL, NO_BRIDGE, NO_BRIDGE, FULL], uptime=120)
+    assert docs == [FULL]
+    docs, _ = registered([NO_BRIDGE, FULL] + [NO_BRIDGE] * fleet_agent.FAULTS_HELD, uptime=120)
+    assert docs == [NO_BRIDGE, FULL, NO_BRIDGE]
+
+
+def test_faults_are_counted_from_the_last_complete_reading():
+    docs, _ = registered([FULL, GAP, GAP, FULL, GAP, FULL], uptime=120)
+    assert docs == [FULL]
+
+
+def test_the_agent_goes_back_to_its_usual_pace_once_everything_is_read():
+    count = []
+    docs = [FULL, GAP, FULL]
+
+    def collect_fn():
+        count.append(1)
+        return docs.pop(0) if docs else FULL
+    # a reading at beat 10 that fails, the next one at once, and then at beat 20
+    fleet_agent.run(CFG, FakeClient(), collect_fn, sleep_fn=lambda s: None, beats=25, recollect_every=10,
+                    uptime_fn=lambda: 10**6, notify_fn=lambda m: None)
+    assert len(count) == 4
+
+
+def test_a_lasting_fault_is_said_once(capsys):
+    registered([FULL] + [GAP] * 8, uptime=120)
+    assert capsys.readouterr().out.count("still not read") == 1
+
+
+def collects(*results):
+    """A collect_fn that gives these, one a call; a SystemExit is raised."""
+    results = list(results)
+
+    def collect_fn():
+        result = results.pop(0)
+        if isinstance(result, SystemExit):
+            raise result
+        return result
+    return collect_fn
+
+
+def test_a_serial_not_read_once_does_not_end_a_running_agent(capsys):
+    gone = SystemExit("no serial")
+    collector = fleet_agent.Collector(collects(FULL, gone, gone, FULL, gone, gone, gone), lambda s: None)
+    assert [collector() for _ in range(6)] == [FULL] * 6
+    assert "no serial; keeping the last registration" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        collector()
+
+
 def test_an_incomplete_registration_is_collected_again_at_the_next_beat_once_settled():
     docs, _ = registered([GAP, GAP, FULL], retried=True)  # beats far apart: RECOLLECT_EVERY
     assert docs == [GAP, FULL]

@@ -49,7 +49,7 @@ FAULTS_HELD = 3
 # has a time limit (fleet-agent.service, TimeoutStartSec).
 START_RETRY_SECONDS = 5
 # Null at every start, until the boot check is done (SETTLE_SECONDS above):
-# no reason to read the first document again.
+# until it has been read once, a document that lacks only this is complete.
 EXPECTED_AT_START = {"fpga.tt_board_present"}
 
 
@@ -71,17 +71,32 @@ class Collector:
 
     def __init__(self, collect_fn, sleep_fn):
         self.collect_fn, self.sleep_fn = collect_fn, sleep_fn
-        self.started = False
+        self.last = None  # the document returned last
+        self.expected = EXPECTED_AT_START  # what may be null still
         self.complete = None  # the document to hold, while there is one
-        self.faults = 0  # incomplete collections in a row: collect again at the next beat
+        self.faults = 0  # incomplete collections in a row
+        self.again = False  # something was not read: collect again at the next beat
 
     def __call__(self):
-        doc = self.collect_fn()
-        if not self.started and not_read(doc) - EXPECTED_AT_START:
+        self.last = self._collect()
+        return self.last
+
+    def _collect(self):
+        try:
+            doc = self.collect_fn()
+        except SystemExit as exc:  # the Pi's serial was not read
+            self.faults += 1
+            if self.last is None or self.faults >= FAULTS_HELD:
+                raise
+            print(f"{exc}; keeping the last registration for now", flush=True)
+            self.again = True
+            return self.last
+        if self.last is None and not_read(doc) - self.expected:
             self.sleep_fn(START_RETRY_SECONDS)
             doc = self.collect_fn()
-        self.started = True
-        missing = not_read(doc)
+        self.again = bool(not_read(doc))
+        self.expected = self.expected & not_read(doc)
+        missing = not_read(doc) - self.expected
         if not missing:
             self.complete, self.faults = doc, 0
             return doc
@@ -213,7 +228,7 @@ def run(cfg, client, collect_fn, now_fn=_now_iso, sleep_fn=time.sleep,
             notify_fn("READY=1")
             first = []
         beat += 1
-        if (recollect or collect_fn.faults or beat % recollect_every == 0
+        if (recollect or collect_fn.again or beat % recollect_every == 0
                 or uptime_fn() < SETTLE_SECONDS):
             recollect.clear()
             doc = collect_fn()
