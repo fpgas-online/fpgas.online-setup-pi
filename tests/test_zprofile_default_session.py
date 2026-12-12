@@ -269,6 +269,9 @@ def whole_login_env(server):
         f'[[ $(command -v tmux) == {wrapper} ]] || {{ print -u2 "tmux is not the test wrapper"; exit 97 }}\n'
     )
     (zdotdir / ".zprofile").write_text(guard + zprofile)
+    # Ubuntu's /etc/zsh/zshrc, unlike Debian's, runs compinit, which asks a
+    # question on GitHub's runners ("insecure directories") and waits.
+    (zdotdir / ".zshenv").write_text("skip_global_compinit=1\n")
     return dict(
         server.env,
         ZDOTDIR=str(zdotdir),

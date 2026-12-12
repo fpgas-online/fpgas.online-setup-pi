@@ -15,8 +15,8 @@ the kill, has no client attached and no window that is not also linked into
 promises.
 
 The test runs the zprofile's own reaper lines under zsh: from the "# Reap"
-comment up to but not including the `exec tmux new-session` line (which would
-replace the shell with a tmux client). `tmux` is a zsh function that sends
+comment up to the check that tmux answers. The `exec` lines after it would
+replace the shell. `tmux` is a zsh function that sends
 every call to a private tmux server (`-L <unique name> -f /dev/null`), which
 the fixture kills afterwards, so the user's own tmux server is never touched.
 Some tests wrap that function to make something happen between the reaper's
