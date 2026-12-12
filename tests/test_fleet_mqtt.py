@@ -12,12 +12,14 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "fleet-scripts"))
 import fleet_agent  # noqa: E402
+import fleet_event  # noqa: E402
 
 REQUIRED = os.environ.get("FLEET_MQTT_REQUIRED") == "1"
 try:
@@ -144,30 +146,132 @@ def test_events_a_broker_missed_are_sent_by_the_agent_in_their_order(broker, eve
     """The broker is away while a board's check ends: before, the site never heard the result."""
     for stage in ("fpga-verifying", "fpga-verified"):
         done = event(free_port(), stage)
-        assert done.returncode == 0 and f"{stage} is not sent yet" in done.stderr
+        assert done.returncode == fleet_event.KEPT and f"{stage} is not sent yet" in done.stderr
     assert len(waiting(event)) == 2
     site = Listener(broker)
-    import fleet_event
     fleet_agent.run({"site": "welland", "broker": "127.0.0.1", "port": broker}, fleet_agent.mqtt_client(mqtt),
                     lambda: DOC, sleep_fn=lambda s: None, beats=1, notify_fn=lambda m: None,
-                    kept_fn=lambda client: fleet_event.send_kept(client, event.spool))
+                    kept_fn=lambda: deliver(broker, event))
     site.until(lambda: len(site.stages()) == 3)
     assert site.stages() == ["fpga-verifying", "fpga-verified", "shutdown"] and waiting(event) == []
     assert [kind for kind, _ in site.got][0] == "registration"  # the site drops events of a machine it does not know
 
 
-def test_beats_without_a_broker_do_not_multiply_an_event(event):
-    """The client keeps what it is given while it is not connected, and sends all of it later."""
-    import fleet_event
-    event(free_port(), "fpga-verified")
-    client = fleet_agent.mqtt_client(mqtt)
-    with socket.create_server(("127.0.0.1", 0)) as silent:
-        client.connect("127.0.0.1", silent.getsockname()[1])
-        client.loop_start()
-        assert [fleet_event.send_kept(client, event.spool) for _ in range(3)] == [1, 1, 1]
-        assert len(client._out_messages) == 0
-        client.disconnect()
-        client.loop_stop()
+def deliver(port, event):
+    return fleet_event.deliver(mqtt, "127.0.0.1", port, event.spool)
+
+
+class SlowBroker:
+    """Accepts every client, and acknowledges an event after `delay` seconds, or never (None)."""
+
+    def __init__(self, delay=None):
+        self.delay, self.published = delay, 0
+        self.server = socket.create_server(("127.0.0.1", 0))
+        self.port = self.server.getsockname()[1]
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            conn, _ = self.server.accept()
+            threading.Thread(target=self.serve, args=(conn,), daemon=True).start()
+
+    def serve(self, conn):
+        with conn, conn.makefile("rb") as f:
+            while head := f.read(1):
+                length, factor, byte = 0, 1, 128
+                while byte >= 128:
+                    byte = f.read(1)[0]
+                    length += (byte % 128) * factor
+                    factor *= 128
+                body = f.read(length)
+                kind = head[0] // 16
+                if kind == 1:
+                    conn.sendall(b"\x20\x02\x00\x00")  # CONNACK, accepted
+                elif kind == 3:
+                    self.published += 1
+                    if self.delay is not None:
+                        time.sleep(self.delay)
+                        topic = int.from_bytes(body[:2], "big")
+                        conn.sendall(b"\x40\x02" + body[2 + topic:4 + topic])  # PUBACK
+
+
+def keep(event, *stages):
+    event.spool.mkdir(exist_ok=True)
+    for stage in stages:
+        fleet_event.keep(event.spool, TOPIC, {"stage": stage})
+
+
+def test_an_event_leaves_the_spool_only_when_it_is_acknowledged(broker, event, monkeypatch):
+    monkeypatch.setattr(fleet_event, "ACK_SECONDS", 0.5)
+    keep(event, "fpga-verifying", "fpga-verified")
+    silent = SlowBroker()
+    assert [deliver(silent.port, event) for _ in range(2)] == [2, 2]
+    assert silent.published == 2  # the first one, twice: no newer one goes ahead of it
+    site = Listener(broker)
+    assert deliver(broker, event) == 0 and waiting(event) == []
+    site.until(lambda: len(site.stages()) == 2)
+    assert site.stages() == ["fpga-verifying", "fpga-verified"]
+
+
+def test_a_slow_broker_does_not_take_more_than_its_time(event, monkeypatch):
+    monkeypatch.setattr(fleet_event, "SEND_SECONDS", 3)
+    keep(event, *map(str, range(20)))
+    start = time.monotonic()
+    slow = SlowBroker(delay=0.4)
+    left = deliver(slow.port, event)
+    assert time.monotonic() - start < 4 and 10 < left < 20 and len(waiting(event)) == left
+    assert slow.published == 20 - left  # none sent with no time left for its answer
+
+
+def test_two_senders_at_once_send_each_event_once_and_in_order(broker, event):
+    stages = [str(n) for n in range(60)]
+    keep(event, *stages)
+    site = Listener(broker)
+    threads = [threading.Thread(target=deliver, args=(broker, event)) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    site.until(lambda: len(site.stages()) >= 60)
+    time.sleep(0.3)  # for a copy that should not come
+    assert site.stages() == stages
+
+
+def test_a_sender_does_not_wait_longer_than_its_time_for_another(broker, event, monkeypatch):
+    monkeypatch.setattr(fleet_event, "SEND_SECONDS", 1)
+    keep(event, "ssh-up")
+    with fleet_event.locked(event.spool, "send"):
+        assert deliver(broker, event) == 1
+
+
+def test_events_kept_at_once_do_not_take_each_others_place(event):
+    threads = [threading.Thread(target=keep, args=(event, *[f"{n}-{m}" for m in range(25)])) for n in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len({path.read_text() for path in event.spool.glob("*.json")}) == 200
+
+
+def test_a_half_written_event_is_not_one(event, monkeypatch):
+    def full(path, text):
+        with open(path, "w") as f:
+            f.write(text[:10])
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(pathlib.Path, "write_text", full)
+    with pytest.raises(OSError):
+        keep(event, "ssh-up")
+    assert waiting(event) == []
+
+
+def test_a_file_that_is_no_event_is_put_aside_and_said(broker, event, capfd):
+    keep(event, "one", "two")
+    (event.spool / "00000001.json").write_text("{")
+    site = Listener(broker)
+    assert deliver(broker, event) == 0 and waiting(event) == []
+    site.until(site.stages)
+    assert site.stages() == ["two"] and (event.spool / "00000001.bad").exists()
+    assert "is no event, put aside" in capfd.readouterr().err
 
 
 def test_the_next_event_takes_the_waiting_ones_with_it(broker, event):
@@ -182,7 +286,7 @@ def test_an_event_the_broker_never_acknowledges_is_kept_and_said(event):
     """It was lost with exit status 0 and no word."""
     with socket.create_server(("127.0.0.1", 0)) as silent:  # takes the connection, answers nothing
         done = event(silent.getsockname()[1], "fpga-verified")
-    assert done.returncode == 0 and "no acknowledgement from 127.0.0.1" in done.stderr
+    assert done.returncode == fleet_event.KEPT and "no acknowledgement from 127.0.0.1" in done.stderr
     assert len(waiting(event)) == 1
 
 
@@ -216,7 +320,6 @@ def test_an_orderly_stop_is_no_lost_connection(broker):
 
 def test_a_broker_that_refuses_is_named_once(capfd):
     """It used to be tried for ever without a word of the reason."""
-    import threading
     with socket.create_server(("127.0.0.1", 0)) as s:
         def refuse():
             for _ in range(2):

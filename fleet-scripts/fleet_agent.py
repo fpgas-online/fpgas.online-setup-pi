@@ -142,7 +142,7 @@ def run(cfg, client, collect_fn, now_fn=_now_iso, sleep_fn=time.sleep,
     """The agent loop. client/collect_fn/sleep_fn/uptime_fn/notify_fn
     injectable for tests; beats=None runs until SIGTERM/SIGINT, an integer
     runs that many status beats then shuts down (as if signalled).
-    kept_fn(client) sends the events that wait (fleet_event.send_kept).
+    kept_fn() sends the events that wait (fleet_event.deliver).
 
     Ready (systemd Type=notify) once the broker has acknowledged the
     registration and the first status: the FPGA boot check is After= this
@@ -185,7 +185,7 @@ def run(cfg, client, collect_fn, now_fn=_now_iso, sleep_fn=time.sleep,
             notify_fn("READY=1")
             first = []
         if kept_fn:  # after the registration: the site drops an event of a machine it does not know
-            kept_fn(client)
+            kept_fn()
         beat += 1
         if (recollect or beat % recollect_every == 0
                 or uptime_fn() < SETTLE_SECONDS):
@@ -232,7 +232,8 @@ def main():
         return collect.document(site=cfg["site"])
 
     client = mqtt_client(mqtt)
-    run(cfg, client, collect_fn, kept_fn=fleet_event.send_kept)
+    run(cfg, client, collect_fn,
+        kept_fn=lambda: fleet_event.deliver(mqtt, cfg["broker"], cfg["port"]))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,11 @@
 import json
+import os
 import pathlib
+import signal
+import socket
 import sys
+import time
+import types
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "fleet-scripts"))
 import fleet_agent  # noqa: E402
@@ -188,7 +193,6 @@ def test_ready_anyway_when_the_broker_does_not_acknowledge():
 
 
 def test_sd_notify_sends_to_the_socket(tmp_path, monkeypatch):
-    import socket
     path = str(tmp_path / "notify")
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as server:
         server.bind(path)
@@ -219,9 +223,6 @@ def test_the_acknowledgements_share_one_deadline():
 
 def test_a_stop_does_not_wait_for_the_next_beat():
     """It took up to 60 s, and held up the Pi's reboot for as long."""
-    import os
-    import signal
-    import time
     slept = []
 
     def sleep(seconds):
@@ -241,3 +242,37 @@ def test_a_stop_does_not_wait_for_the_next_beat():
     assert client.published[-1][1]["stage"] == "shutdown"
     # acknowledged before the DISCONNECT, which is out before the thread ends
     assert [c[0] for c in client.calls[-4:]] == ["acked", "acked", "disconnect", "loop_stop"]
+
+
+def test_sighup_is_answered_within_a_second():
+    """It used to wait for the next beat, up to a minute."""
+    slept, collected = [], []
+
+    def sleep(seconds):
+        slept.append(seconds)
+        if len(slept) == 2:
+            os.kill(os.getpid(), signal.SIGHUP)
+            time.sleep(0.01)
+    before = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+    try:
+        fleet_agent.run(CFG, FakeClient(), lambda: collected.append(len(slept)) or DOC, sleep_fn=sleep, beats=2,
+                        uptime_fn=lambda: 10**6, notify_fn=lambda m: None)
+    finally:
+        for s, handler in before.items():
+            signal.signal(s, handler)
+    assert collected == [0, 2]
+
+
+def test_the_agent_as_started_sends_what_waits(monkeypatch, tmp_path):
+    (tmp_path / "fleet.toml").write_text('site = "welland"\nbroker = "10.21.0.1"\nport = 1883\n')
+    paho, package, client = (types.ModuleType(n) for n in ("paho", "paho.mqtt", "paho.mqtt.client"))
+    paho.mqtt, package.client = package, client
+    for module in (paho, package, client):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    delivered = []
+    monkeypatch.setattr(fleet_agent, "mqtt_client", lambda mqtt: FakeClient())
+    monkeypatch.setattr(fleet_event, "deliver", lambda *args: delivered.append(args))
+    monkeypatch.setattr(fleet_agent, "run", lambda cfg, client, collect_fn, kept_fn: kept_fn())
+    monkeypatch.setattr(sys, "argv", ["fleet_agent.py", "--config", str(tmp_path / "fleet.toml")])
+    fleet_agent.main()
+    assert delivered == [(client, "10.21.0.1", 1883)]
