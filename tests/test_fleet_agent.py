@@ -212,3 +212,20 @@ def test_the_acknowledgements_share_one_deadline():
     assert fleet_agent.confirmed(infos, 30, clock=lambda: now[0]) is False
     assert given == [30, 0.0] and now[0] == 30
 
+
+
+def test_every_status_beat_says_why_the_boot_began(tmp_path, monkeypatch):
+    reason = tmp_path / "reason"
+    reason.write_text("power-on 0x1000\n")
+    monkeypatch.setattr(fleet_agent.start_reason, "__defaults__", (str(reason),))
+    client = FakeClient()
+    run(client, lambda: DOC, beats=2)
+    beats = [p for topic, p, _ in client.published if topic.endswith("/status") and p["online"]]
+    assert [b["start"] for b in beats] == [{"reason": "power-on", "rsts": "0x1000"}] * 2
+
+
+def test_a_root_that_cannot_tell_sends_no_reason(tmp_path, monkeypatch):
+    monkeypatch.setattr(fleet_agent.start_reason, "__defaults__", (str(tmp_path / "none"),))
+    client = FakeClient()
+    run(client, lambda: DOC, beats=1)
+    assert next(p for topic, p, _ in client.published if topic.endswith("/status"))["start"] is None

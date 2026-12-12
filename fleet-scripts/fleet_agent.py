@@ -23,6 +23,7 @@ import time
 import tomllib
 
 CONFIG_PATH = "/etc/fpgas-online/fleet.toml"
+START_REASON_PATH = "/run/fpgas-restart-reason"  # written in the initramfs (onpi/restart-reason)
 BEAT_SECONDS = 60
 RECOLLECT_EVERY = 6 * 60 * 60 // BEAT_SECONDS  # beats between re-collects
 # The agent starts early in the boot, so the site knows the Pi is up, before
@@ -66,6 +67,19 @@ def uptime_s():
         return int(float(f.read().split()[0]))
 
 
+def start_reason(path=START_REASON_PATH):
+    """Why this boot began: {"reason": "power-on", "restart" or "unknown",
+    "rsts": the chip's own value}; None where the initramfs could not tell (not a
+    Raspberry Pi, or an older root). Said with the status, not the
+    registration: it belongs to the boot, as boot_id does."""
+    try:
+        with open(path) as f:
+            reason, rsts = f.read().split()
+    except FileNotFoundError:
+        return None
+    return {"reason": reason, "rsts": rsts}
+
+
 def _now_iso():
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
@@ -106,9 +120,9 @@ def confirmed(infos, timeout, clock=time.monotonic):
     return all(info.is_published() for info in infos)
 
 
-def status_payload(boot_id, uptime_s, fingerprint):
+def status_payload(boot_id, uptime_s, fingerprint, start=None):
     return {"online": True, "boot_id": boot_id, "uptime_s": uptime_s,
-            "fingerprint": fingerprint, "ts": _now_iso()}
+            "start": start, "fingerprint": fingerprint, "ts": _now_iso()}
 
 
 def run(cfg, client, collect_fn, now_fn=_now_iso, sleep_fn=time.sleep,
@@ -131,6 +145,7 @@ def run(cfg, client, collect_fn, now_fn=_now_iso, sleep_fn=time.sleep,
     except ValueError:  # not the main thread (tests)
         pass
 
+    start = start_reason()
     doc = collect_fn()
     serial = doc["machine"]["serial"]
     t = topics(cfg["site"], serial)
@@ -149,7 +164,7 @@ def run(cfg, client, collect_fn, now_fn=_now_iso, sleep_fn=time.sleep,
     while not stopping and (beats is None or beat < beats):
         info = client.publish(t["status"],
                               json.dumps(status_payload(boot_id(), uptime_fn(),
-                                                        last_fp)),
+                                                        last_fp, start)),
                               qos=1, retain=True)
         if first:
             first.append(info)
