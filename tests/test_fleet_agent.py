@@ -44,6 +44,9 @@ class FakeClient:
     def disconnect(self):
         self.calls.append(("disconnect",))
 
+    def loop_stop(self):
+        self.calls.append(("loop_stop",))
+
 
 def run(client, collect_fn, beats, recollect_every=360, uptime=10**6):
     fleet_agent.run(CFG, client, collect_fn, sleep_fn=lambda s: None,
@@ -90,7 +93,7 @@ def test_shutdown_publishes_offline_status_and_event():
     assert last_status == {"online": False, "reason": "shutdown"}
     events = [p for t, p, r in client.published if t == event_topic]
     assert events and events[-1]["stage"] == "shutdown"
-    assert client.calls[-1] == ("disconnect",)
+    assert client.calls[-2:] == [("disconnect",), ("loop_stop",)]
 
 
 def test_load_config_and_topics(tmp_path):
@@ -212,3 +215,29 @@ def test_the_acknowledgements_share_one_deadline():
     assert fleet_agent.confirmed(infos, 30, clock=lambda: now[0]) is False
     assert given == [30, 0.0] and now[0] == 30
 
+
+
+def test_a_stop_does_not_wait_for_the_next_beat():
+    """It took up to 60 s, and held up the Pi's reboot for as long."""
+    import os
+    import signal
+    import time
+    slept = []
+
+    def sleep(seconds):
+        slept.append(seconds)
+        if len(slept) == 3:
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(0.01)
+
+    before = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+    client = FakeClient()
+    try:
+        fleet_agent.run(CFG, client, lambda: DOC, sleep_fn=sleep, uptime_fn=lambda: 10**6, notify_fn=lambda m: None)
+    finally:
+        for s, handler in before.items():
+            signal.signal(s, handler)
+    assert slept == [1, 1, 1]
+    assert client.published[-1][1]["stage"] == "shutdown"
+    # acknowledged before the DISCONNECT, which is out before the thread ends
+    assert [c[0] for c in client.calls[-4:]] == ["acked", "acked", "disconnect", "loop_stop"]
