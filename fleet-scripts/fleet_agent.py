@@ -75,6 +75,7 @@ class Collector:
         self.expected = EXPECTED_AT_START  # what may be null still
         self.complete = None  # the document to hold, while there is one
         self.faults = 0  # incomplete collections in a row
+        self.no_serial = 0  # collections in a row that did not read the Pi's serial
         self.again = False  # something was not read: collect again at the next beat
 
     def __call__(self):
@@ -85,12 +86,13 @@ class Collector:
         try:
             doc = self.collect_fn()
         except SystemExit as exc:  # the Pi's serial was not read
-            self.faults += 1
-            if self.last is None or self.faults >= FAULTS_HELD:
+            self.no_serial += 1
+            if self.last is None or self.no_serial >= FAULTS_HELD:
                 raise
             print(f"{exc}; keeping the last registration for now", flush=True)
             self.again = True
             return self.last
+        self.no_serial = 0
         if self.last is None and not_read(doc) - self.expected:
             self.sleep_fn(START_RETRY_SECONDS)
             doc = self.collect_fn()

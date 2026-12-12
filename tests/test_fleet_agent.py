@@ -313,6 +313,9 @@ def test_a_serial_not_read_once_does_not_end_a_running_agent(capsys):
     assert "no serial; keeping the last registration" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         collector()
+    # nor while something else has not been read for long
+    collector = fleet_agent.Collector(collects(FULL, GAP, GAP, GAP, GAP, gone, gone, GAP, gone), lambda s: None)
+    assert [collector() for _ in range(9)] == [FULL] * 3 + [GAP] * 6
 
 
 def test_an_incomplete_registration_is_collected_again_at_the_next_beat_once_settled():
