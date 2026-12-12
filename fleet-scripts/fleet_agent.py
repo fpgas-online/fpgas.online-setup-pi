@@ -24,6 +24,7 @@ import tomllib
 
 CONFIG_PATH = "/etc/fpgas-online/fleet.toml"
 START_REASON_PATH = "/run/fpgas-restart-reason"  # written in the initramfs (onpi/restart-reason)
+MODEL_PATH = "/proc/device-tree/model"
 BEAT_SECONDS = 60
 RECOLLECT_EVERY = 6 * 60 * 60 // BEAT_SECONDS  # beats between re-collects
 # The agent starts early in the boot, so the site knows the Pi is up, before
@@ -67,22 +68,32 @@ def uptime_s():
         return int(float(f.read().split()[0]))
 
 
-def start_reason(path=START_REASON_PATH):
-    """Why this boot began: {"reason": "power-on-reset", "restart" or
-    "unknown", "rsts": the chip's own value}; None where the initramfs could not tell (not a
-    Raspberry Pi, or an older root). Said with the status, not the
-    registration: it belongs to the boot, as boot_id does."""
+def is_raspberry_pi(model_path=MODEL_PATH):
+    try:
+        with open(model_path) as f:
+            return f.read().startswith("Raspberry Pi")
+    except FileNotFoundError:  # no device tree at all
+        return False
+
+
+def start_reason(path=START_REASON_PATH, model_path=MODEL_PATH):
+    """Why this boot began: {"reason": "power-on-reset", "restart",
+    "unknown" or "unreadable", "rsts": the chip's own value, None when it
+    could not be read}; None on a board that is no Raspberry Pi. Said with the
+    status, not the registration: it belongs to the boot, as boot_id does."""
     try:
         with open(path) as f:
             text = f.read()
     except FileNotFoundError:
-        return None
+        if not is_raspberry_pi(model_path):
+            return None
+        text = ""  # the initramfs of this Pi has no such script, or it failed
     words = text.split()
-    if len(words) != 2:  # said, and no reason to keep the Pi from registering
+    if len(words) != 2:  # no reason to keep the Pi from registering
         print(f"fleet agent: {path} holds no start reason: {text[:80]!r}",
               flush=True)
-        return None
-    return {"reason": words[0], "rsts": words[1]}
+        words = ["unreadable", "-"]
+    return {"reason": words[0], "rsts": None if words[1] == "-" else words[1]}
 
 
 def _now_iso():

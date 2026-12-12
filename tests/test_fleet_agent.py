@@ -219,7 +219,7 @@ def test_the_acknowledgements_share_one_deadline():
 def test_every_status_beat_says_why_the_boot_began(tmp_path, monkeypatch):
     reason = tmp_path / "reason"
     reason.write_text("power-on-reset 0x1000\n")
-    monkeypatch.setattr(fleet_agent.start_reason, "__defaults__", (str(reason),))
+    monkeypatch.setattr(fleet_agent.start_reason, "__defaults__", (str(reason), fleet_agent.MODEL_PATH))
     client = FakeClient()
     run(client, lambda: DOC, beats=2)
     beats = [p for topic, p, _ in client.published if topic.endswith("/status") and p["online"]]
@@ -227,14 +227,23 @@ def test_every_status_beat_says_why_the_boot_began(tmp_path, monkeypatch):
 
 
 def test_a_root_that_cannot_tell_sends_no_reason(tmp_path, monkeypatch):
-    monkeypatch.setattr(fleet_agent.start_reason, "__defaults__", (str(tmp_path / "none"),))
+    monkeypatch.setattr(fleet_agent.start_reason, "__defaults__", (str(tmp_path / "none"), str(tmp_path / "none")))
     client = FakeClient()
     run(client, lambda: DOC, beats=1)
     assert next(p for topic, p, _ in client.published if topic.endswith("/status"))["start"] is None
 
 
 @pytest.mark.parametrize("text", ["", "\n", "power-on-reset", "a b c"])
-def test_a_reason_file_that_cannot_be_read_is_said_and_sends_none(tmp_path, capsys, text):
+def test_a_reason_file_that_cannot_be_read_is_said_and_sent_as_unreadable(tmp_path, capsys, text):
     (tmp_path / "reason").write_text(text)
-    assert fleet_agent.start_reason(tmp_path / "reason") is None
+    assert fleet_agent.start_reason(tmp_path / "reason") == {"reason": "unreadable", "rsts": None}
     assert "holds no start reason" in capsys.readouterr().out
+
+
+def test_a_raspberry_pi_whose_initramfs_left_no_file_says_so(tmp_path, capsys):
+    """Not None: that is a board that cannot tell, or a root from before."""
+    (tmp_path / "model").write_text("Raspberry Pi 3 Model B Plus Rev 1.3\0")
+    assert fleet_agent.start_reason(tmp_path / "none", tmp_path / "model") == {"reason": "unreadable", "rsts": None}
+    assert "holds no start reason" in capsys.readouterr().out
+    (tmp_path / "model").write_text("Xunlong Orange Pi PC\0")
+    assert fleet_agent.start_reason(tmp_path / "none", tmp_path / "model") is None

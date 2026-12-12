@@ -15,8 +15,22 @@ VCIO=${VCIO:-/dev/vcio}
 VCGENCMD=${VCGENCMD:-vcgencmd}
 KMSG=${KMSG:-/dev/kmsg}
 OUT=${OUT:-/run/fpgas-restart-reason}
+MODEL=${MODEL:-/proc/device-tree/model}
 
-[ -e "$VCIO" ] || exit 0 # not a Raspberry Pi: the Orange Pis start from the same root
+unreadable() {
+    echo "<4>fpgas: the reason for this start cannot be read: $1" >"$KMSG"
+    echo "unreadable -" >"$OUT"
+    exit 0
+}
+
+if [ ! -e "$VCIO" ]; then
+    model=""
+    if [ -e "$MODEL" ]; then read -r model <"$MODEL"; fi # it ends in no newline, so read "fails"
+    case "$model" in
+        "Raspberry Pi"*) unreadable "there is no $VCIO" ;;
+    esac
+    exit 0 # the Orange Pis start from the same root
+fi
 
 said=$($VCGENCMD get_rsts 2>&1)
 value=${said#get_rsts=}
@@ -25,10 +39,7 @@ case "$said" in
     *) value=x ;;
 esac
 case "$value" in
-    *[!0-9a-fA-F]*)
-        echo "<4>fpgas: the reason for this start cannot be read: vcgencmd get_rsts said '$said'" >"$KMSG"
-        exit 0
-        ;;
+    *[!0-9a-fA-F]*) unreadable "vcgencmd get_rsts said '$said'" ;;
 esac
 
 # Two flags of the register decide (the names are from raspberrypi/linux#932). They add up until the firmware clears
