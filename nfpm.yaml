@@ -43,6 +43,8 @@ contents:
     dst: /usr/lib/systemd/system/fpgas-fleet-event@ssh-up.service.d/stage.conf
   - src: onpi/fleet/stage-dropins/cam-streaming.conf
     dst: /usr/lib/systemd/system/fpgas-fleet-event@cam-streaming.service.d/stage.conf
+  - src: onpi/fleet/fpgas-cam-event.conf
+    dst: /usr/lib/systemd/system/fpgas-cam.service.d/fleet-event.conf
   - src: onpi/fleet/stage-dropins/tt-daemon-up.conf
     dst: /usr/lib/systemd/system/fpgas-fleet-event@tt-daemon-up.service.d/stage.conf
 
