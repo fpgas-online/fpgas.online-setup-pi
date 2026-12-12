@@ -72,4 +72,14 @@ jobs:
         run: sudo apt-get install -y shellcheck
       - name: Run shellcheck
         run: |
-          find . -name '*.sh' -not -path './.git/*' -print0 | xargs -0 shellcheck --severity=warning || true
+          find . -name '*.sh' -not -path './.git/*' -print0 | xargs -0 shellcheck --severity=warning
+  scripts:
+    # The tests of the shell scripts: FEL boot, and the USB console's rules, units and log writer.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: FEL boot
+        run: bash felboot/test_felboot.sh
+      - name: USB console
+        run: bash usb-console/test_usb_console.sh

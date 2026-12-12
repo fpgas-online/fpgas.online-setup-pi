@@ -25,11 +25,9 @@ FPGAS_FELBOOT_SYSFS="$scratch" "$here/fpgas-felboot.sh" 1-1.2.2
 grep -qx -- "--dev 001:012 uboot $scratch/uboot.bin" "$scratch/log" || { echo "FAIL: argv was: $(cat "$scratch/log")"; exit 1; }
 grep -q -- " 001:012 attempt=1" "$scratch/markers/1-1.2.2" || { echo "FAIL: no success marker: $(ls "$scratch/markers" 2>&1)"; exit 1; }
 
-# 2. retries three times then fails
+# 2. retries three times then fails, and the marker of the success before is gone
 : > "$scratch/log"
 if FELBOOT_TEST_FAIL=1 FPGAS_FELBOOT_SYSFS="$scratch" "$here/fpgas-felboot.sh" 1-1.2.2; then echo "FAIL: expected non-zero exit"; exit 1; fi
 [ "$(wc -l < "$scratch/log")" = 3 ] || { echo "FAIL: expected 3 attempts, got $(wc -l < "$scratch/log")"; exit 1; }
-rm -f "$scratch/markers/1-1.2.2"
-if FELBOOT_TEST_FAIL=1 FPGAS_FELBOOT_SYSFS="$scratch" "$here/fpgas-felboot.sh" 1-1.2.2; then :; fi
-[ ! -e "$scratch/markers/1-1.2.2" ] || { echo "FAIL: marker written on failure"; exit 1; }
+[ ! -e "$scratch/markers/1-1.2.2" ] || { echo "FAIL: a success marker after a failure"; exit 1; }
 echo "PASS"
