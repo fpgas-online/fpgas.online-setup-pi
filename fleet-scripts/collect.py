@@ -9,9 +9,16 @@ fingerprint (canonical-JSON sha256, shared with the server) is stable.
 
 Deliberately NO FPGA DNA read: JTAG against a PCIe-attached Acorn wedges
 the link; DNA stays an operator-CLI concern.
+
+A field that could not be read is null and the reason goes to the journal:
+null is "not read", an empty value is "read, and there is none". Null stands
+only for a whole field of a section (software.packages, never one package),
+so a list that lacks an entry never looks whole. A Pi whose serial cannot be
+read has no name to register under: SystemExit.
 """
 
-import glob
+import fnmatch
+import http.client
 import json
 import os
 import re
@@ -39,13 +46,80 @@ ACORN_PCI_VENDOR = "1e24"
 SENSOR_NAME = re.compile(r"^([a-z][a-z0-9_]*) \d+-[0-9a-f]{4}$")
 
 
+class NotRead(Exception):
+    """Why a field could not be read: it is registered as null."""
+
+
+# {"section.field": why} of the collection being made, and of the one before
+_faults = {}
+_said = {}
+
+
+def _section(name, readers):
+    """{field: what its reader returns}, null for a reader that raises NotRead."""
+    fields = {}
+    for field, reader in readers.items():
+        try:
+            fields[field] = reader()
+        except NotRead as exc:
+            fields[field] = None
+            _faults[f"{name}.{field}"] = str(exc)
+    return fields
+
+
+def _say_faults():
+    """A line in the journal for each field not read, and one when it is read
+    again; not the same line at every collection (once a minute at first)."""
+    for field, why in _faults.items():
+        if _said.get(field) != why:
+            print(f"fleet agent: {field} not read: {why}", flush=True)
+    for field in _said.keys() - _faults.keys():
+        print(f"fleet agent: {field} read again", flush=True)
+    _said.clear()
+    _said.update(_faults)
+
+
 def _read(root, rel):
-    """One file, stripped of whitespace and device-tree NULs; '' if absent."""
+    """One file, stripped of whitespace and device-tree NULs; '' if there is
+    no such file. Any other failure is NotRead."""
     try:
         with open(os.path.join(root, rel), errors="replace") as f:
             return f.read().replace("\x00", "").strip()
-    except OSError:
+    except FileNotFoundError:
         return ""
+    except OSError as exc:
+        raise NotRead(f"/{rel}: {exc.strerror or exc}") from exc
+
+
+def _needed(root, rel):
+    """_read of a file that must be there and say something."""
+    text = _read(root, rel)
+    if not text:
+        raise NotRead(f"/{rel}: missing or empty")
+    return text
+
+
+def _names(root, rel, pattern="*"):
+    """The names in a directory that match, sorted; [] if there is no such
+    directory. Not glob: it gives [] for a directory it cannot read too."""
+    try:
+        return sorted(fnmatch.filter(os.listdir(os.path.join(root, rel)), pattern))
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise NotRead(f"/{rel}: {exc.strerror or exc}") from exc
+
+
+def _output(*argv):
+    """What a command prints; NotRead unless it ran and exited with 0."""
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=10)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:  # incl. a timeout
+        raise NotRead(f"{argv[0]}: {exc}") from exc
+    if done.returncode:
+        said = " ".join(done.stderr.split())[:200]
+        raise NotRead(f"{argv[0]}: exit status {done.returncode}" + (f": {said}" if said else ""))
+    return done.stdout
 
 
 def _is_live(root):
@@ -53,172 +127,215 @@ def _is_live(root):
 
 
 def machine_section(root):
-    cpuinfo = _read(root, "proc/cpuinfo")
-    fields = dict(re.findall(r"^([A-Za-z ]+?)\s*:\s*(.+)$", cpuinfo, re.M))
-    macs = {}
-    for path in sorted(glob.glob(os.path.join(root, "sys/class/net/*/address"))):
-        iface = os.path.basename(os.path.dirname(path))
-        if not re.match(r"^(eth|en|wlan)", iface):
-            continue
-        mac = _read(root, os.path.relpath(path, root))
-        if mac and mac != "00:00:00:00:00:00":
-            macs[iface] = mac
-    mem = re.search(r"^MemTotal:\s*(\d+) kB", _read(root, "proc/meminfo"), re.M)
-    return {
-        "serial": fields.get("Serial", ""),
-        "model": _read(root, "proc/device-tree/model") or fields.get("Model", ""),
-        "revision_code": fields.get("Revision", ""),
-        "macs": macs,
-        "mem_total_kb": int(mem.group(1)) if mem else 0,
-    }
+    try:
+        cpuinfo = _needed(root, "proc/cpuinfo")
+    except NotRead as exc:
+        raise SystemExit(f"fleet agent: this Pi's serial could not be read, so it cannot register: {exc}") from exc
+    fields = dict(re.findall(r"^([A-Za-z ]+?)[ \t]*:[ \t]*(\S.*)$", cpuinfo, re.M))
+    serial = fields.get("Serial", "").strip()
+    if not serial.strip("0"):  # none, or the zeros a kernel says for a bootloader that passed none
+        raise SystemExit(f"fleet agent: /proc/cpuinfo gives this Pi no serial ({serial!r}), so it cannot register")
+
+    def model():
+        name = _read(root, "proc/device-tree/model") or fields.get("Model", "")
+        if not name:
+            raise NotRead("neither /proc/device-tree/model nor /proc/cpuinfo names one")
+        return name
+
+    def macs():
+        found = {}
+        for iface in _names(root, "sys/class/net"):
+            if re.match(r"^(eth|en|wlan)", iface):
+                mac = _read(root, f"sys/class/net/{iface}/address")
+                if mac and mac != "00:00:00:00:00:00":
+                    found[iface] = mac
+        return found
+
+    def mem_total_kb():
+        mem = re.search(r"^MemTotal:\s*(\d+) kB", _needed(root, "proc/meminfo"), re.M)
+        if not mem:
+            raise NotRead("/proc/meminfo: no MemTotal")
+        return int(mem.group(1))
+
+    return {"serial": serial, "revision_code": fields.get("Revision", ""),
+            **_section("machine", {"model": model, "macs": macs, "mem_total_kb": mem_total_kb})}
 
 
 def software_section(root):
-    os_release = dict(
-        re.findall(r'^(\w+)="?(.*?)"?$', _read(root, "etc/os-release"), re.M))
-    packages = {}
-    if _is_live(root):
-        try:
-            out = subprocess.run(
-                ["dpkg-query", "-W", "-f", "${Package} ${Version}\n",
-                 "fpgas-online-*"],
-                capture_output=True, text=True, timeout=10).stdout
-            packages = dict(line.split(" ", 1)
-                            for line in out.splitlines() if " " in line)
-        except (OSError, subprocess.SubprocessError):  # incl. a timeout
-            pass
-    return {
-        "kernel": _read(root, "proc/sys/kernel/osrelease"),
-        "os_release": os_release.get("PRETTY_NAME", ""),
-        "os_version_id": os_release.get("VERSION_ID", ""),
-        "nfsroot_build": _read(root, "etc/fpgas-online/nfsroot-build.json"),
+    def os_release():
+        return dict(re.findall(r'^(\w+)="?(.*?)"?$', _needed(root, "etc/os-release"), re.M))
+
+    def pretty_name():
+        name = os_release().get("PRETTY_NAME", "")
+        if not name:
+            raise NotRead("/etc/os-release: no PRETTY_NAME")
+        return name
+
+    def packages():
+        if not _is_live(root):
+            return {}
+        out = _output("dpkg-query", "-W", "-f", "${Package} ${Version}\n", "fpgas-online-*")
+        return dict(line.split(" ", 1) for line in out.splitlines() if " " in line)
+
+    return _section("software", {
+        "kernel": lambda: _needed(root, "proc/sys/kernel/osrelease"),
+        "os_release": pretty_name,
+        # Debian testing has none
+        "os_version_id": lambda: os_release().get("VERSION_ID", ""),
+        # a root built by hand has none
+        "nfsroot_build": lambda: _read(root, "etc/fpgas-online/nfsroot-build.json"),
         "packages": packages,
-    }
+    })
 
 
 def connection_section(root, site, hostname):
-    host_keys = sorted(
-        _read(root, os.path.relpath(p, root))
-        for p in glob.glob(os.path.join(root, "etc/ssh/ssh_host_*_key.pub")))
-    password_lines = [line for line in
-                      _read(root, "etc/ssh/password.txt").splitlines()
-                      if line and not line.startswith("#")]
-    addresses = {"ipv4": [], "ipv6": []}
-    if _is_live(root):
+    def name():
+        # the netboot fleet's /etc/hostname is empty (names come from DHCP),
+        # so a live collect falls through to the kernel hostname
+        found = hostname or _read(root, "etc/hostname")
+        return socket.gethostname() if not found and _is_live(root) else found
+
+    def addresses():
+        found = {"ipv4": [], "ipv6": []}
+        if not _is_live(root):
+            return found
+        out = _output("ip", "-json", "addr")
         try:
-            out = subprocess.run(["ip", "-json", "addr"], capture_output=True,
-                                 text=True, timeout=10).stdout
-            for iface in json.loads(out or "[]"):
+            for iface in json.loads(out):
                 for a in iface.get("addr_info", []):
-                    if a.get("scope") != "global":
-                        continue
-                    kind = "ipv6" if a["family"] == "inet6" else "ipv4"
-                    addresses[kind].append(a["local"])
-        except (OSError, ValueError, subprocess.SubprocessError):
-            pass
-        addresses = {k: sorted(v) for k, v in addresses.items()}
-    # the netboot fleet's /etc/hostname is empty (names come from DHCP), so
-    # a live collect falls through to the kernel hostname
-    if not hostname:
-        hostname = _read(root, "etc/hostname")
-    if not hostname and _is_live(root):
-        hostname = socket.gethostname()
-    return {
-        "site": site,
-        "hostname": hostname,
+                    if a["scope"] == "global":
+                        found["ipv6" if a["family"] == "inet6" else "ipv4"].append(a["local"])
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise NotRead(f"ip -json addr: {exc!r} in its output {out[:80]!r}") from exc
+        return {kind: sorted(found[kind]) for kind in found}
+
+    def login_password():
+        lines = [line for line in _read(root, "etc/ssh/password.txt").splitlines()
+                 if line and not line.startswith("#")]
+        return lines[-1] if lines else ""
+
+    return {"site": site, "login_user": "pi", **_section("connection", {
+        "hostname": name,
         "addresses": addresses,
-        "ssh_host_keys": host_keys,
-        "login_user": "pi",
+        "ssh_host_keys": lambda: sorted(_needed(root, f"etc/ssh/{key}")
+                                        for key in _names(root, "etc/ssh", "ssh_host_*_key.pub")),
         # published by design on fpgas.online -- the boards are ephemeral
-        "login_password": password_lines[-1] if password_lines else "",
-    }
+        "login_password": login_password,
+    })}
 
 
 def peripherals_section(root):
-    usb = []
-    for dev in sorted(glob.glob(os.path.join(root, "sys/bus/usb/devices/*"))):
-        rel = os.path.relpath(dev, root)
-        vid = _read(root, os.path.join(rel, "idVendor"))
-        if not vid or vid in USB_SKIP_VENDORS:
-            continue
-        entry = {"vid": vid, "pid": _read(root, os.path.join(rel, "idProduct"))}
-        for key in ("product", "serial"):
-            value = _read(root, os.path.join(rel, key))
-            if value:
-                entry[key] = value
-        usb.append(entry)
-    pcie = []
-    for dev in sorted(glob.glob(os.path.join(root, "sys/bus/pci/devices/*"))):
-        rel = os.path.relpath(dev, root)
-        vendor = _read(root, os.path.join(rel, "vendor")).removeprefix("0x")
-        device = _read(root, os.path.join(rel, "device")).removeprefix("0x")
-        pci_class = _read(root, os.path.join(rel, "class")).removeprefix("0x")
-        if not vendor or vendor in PCI_SKIP_VENDORS \
-                or (vendor, device) in PCI_SKIP_DEVICES \
-                or pci_class.startswith(PCI_BRIDGE_CLASS):
-            continue
-        pcie.append({"vendor": vendor, "device": device, "class": pci_class})
-    hats = []
-    if _read(root, "proc/device-tree/hat/product"):
-        hats.append({key: _read(root, f"proc/device-tree/hat/{key}")
-                     for key in ("product", "vendor", "product_id",
-                                 "product_ver", "uuid")})
-    cameras = set()
-    for node in glob.glob(os.path.join(root, "sys/class/video4linux/*/name")):
-        match = SENSOR_NAME.match(_read(root, os.path.relpath(node, root)))
-        if match:
-            cameras.add(match.group(1))
-    return {
-        "usb": sorted(usb, key=lambda e: sorted(e.items())),
-        "pcie": sorted(pcie, key=lambda e: sorted(e.items())),
-        "hats": hats,
-        "cameras": sorted(cameras),
-    }
+    def usb():
+        found = []
+        for name in _names(root, "sys/bus/usb/devices"):
+            rel = f"sys/bus/usb/devices/{name}"
+            vid = _read(root, f"{rel}/idVendor")  # an interface has none
+            if not vid or vid in USB_SKIP_VENDORS:
+                continue
+            entry = {"vid": vid, "pid": _needed(root, f"{rel}/idProduct")}
+            for key in ("product", "serial"):
+                value = _read(root, f"{rel}/{key}")
+                if value:
+                    entry[key] = value
+            found.append(entry)
+        return sorted(found, key=lambda e: sorted(e.items()))
 
+    def pcie():
+        found = []
+        for name in _names(root, "sys/bus/pci/devices"):
+            vendor, device, pci_class = (
+                _needed(root, f"sys/bus/pci/devices/{name}/{key}").removeprefix("0x")
+                for key in ("vendor", "device", "class"))
+            if vendor in PCI_SKIP_VENDORS \
+                    or (vendor, device) in PCI_SKIP_DEVICES \
+                    or pci_class.startswith(PCI_BRIDGE_CLASS):
+                continue
+            found.append({"vendor": vendor, "device": device, "class": pci_class})
+        return sorted(found, key=lambda e: sorted(e.items()))
 
-def fpga_section(peripherals, tt_health):
-    boards = []
-    for dev in peripherals["usb"]:
-        if dev["vid"] == "0403" and dev["pid"] == "6010" \
-                and dev.get("serial", "").startswith("210"):
-            boards.append({"kind": "arty-a7",
-                           "ids": {"digilent_serial": dev["serial"]}})
-    for dev in peripherals["pcie"]:
-        if dev["vendor"] == ACORN_PCI_VENDOR:
-            boards.append({"kind": "acorn-cle-215+",
-                           "ids": {"pci": f"{dev['vendor']}:{dev['device']}"}})
-        elif dev["vendor"] == "10ee":
-            # an Acorn running a user bitstream enumerates as bare Xilinx
-            boards.append({"kind": "xilinx-pcie",
-                           "ids": {"pci": f"{dev['vendor']}:{dev['device']}"}})
-    if tt_health and tt_health.get("board", {}).get("present"):
-        boards.append({"kind": "tt-demo-board",
-                       "ids": {"slug": tt_health.get("slug", ""),
-                               "board_kind": tt_health.get("kind", ""),
-                               "firmware": tt_health.get("version", "")}})
-    return {"boards": sorted(boards, key=lambda b: (b["kind"], sorted(b["ids"].items())))}
+    def hats():
+        if not _read(root, "proc/device-tree/hat/product"):
+            return []
+        return [{key: _read(root, f"proc/device-tree/hat/{key}")
+                 for key in ("product", "vendor", "product_id", "product_ver", "uuid")}]
+
+    def cameras():
+        names = (_read(root, f"sys/class/video4linux/{node}/name")
+                 for node in _names(root, "sys/class/video4linux"))
+        return sorted({match.group(1) for match in map(SENSOR_NAME.match, names) if match})
+
+    return _section("peripherals", {"usb": usb, "pcie": pcie, "hats": hats, "cameras": cameras})
 
 
 def _tt_health(tt_url):
+    """The TT bridge's /health (fpgas.online-tt, server.py)."""
     if not tt_url:
-        return None
+        raise NotRead("no TT bridge to ask")
     try:
         with urllib.request.urlopen(f"{tt_url}/health", timeout=2) as resp:
             return json.load(resp)
-    except (OSError, ValueError):
-        return None
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        raise NotRead(f"{tt_url}/health: {exc}") from exc
+
+
+def _tt_boards(tt_url):
+    """The TT demo board the bridge has, as a list: [] when it has none. Not
+    the bridge's own version: software.packages has fpgas-online-tt's."""
+    health = _tt_health(tt_url)
+    try:
+        present = health["board"]["present"]
+        if not isinstance(present, bool):
+            raise TypeError(f"present is {present!r}")
+        return [{"kind": "tt-demo-board", "ids": {"usb_serial": health["board"]["usb_serial"],
+                                                  "board_kind": health["kind"]}}] if present else []
+    except (KeyError, TypeError) as exc:
+        raise NotRead(f"{tt_url}/health has another shape: {exc!r}") from exc
+
+
+def fpga_section(peripherals, tt_url):
+    """tt_board_present is the bridge's word, null when it gave none: it
+    starts only after the boot check, so every boot begins with null. Then
+    `boards` has every other board, and may lack a TT board."""
+    try:
+        tt_boards = _tt_boards(tt_url)
+    except NotRead as exc:
+        tt_boards = None
+        _faults["fpga.tt_board_present"] = str(exc)
+
+    def boards():
+        if peripherals["usb"] is None or peripherals["pcie"] is None:
+            raise NotRead("the USB or PCIe devices were not read")
+        found = list(tt_boards or [])
+        for dev in peripherals["usb"]:
+            if dev["vid"] == "0403" and dev["pid"] == "6010" \
+                    and dev.get("serial", "").startswith("210"):
+                found.append({"kind": "arty-a7",
+                              "ids": {"digilent_serial": dev["serial"]}})
+        for dev in peripherals["pcie"]:
+            # an Acorn running a user bitstream enumerates as bare Xilinx
+            kind = {ACORN_PCI_VENDOR: "acorn-cle-215+", "10ee": "xilinx-pcie"}.get(dev["vendor"])
+            if kind:
+                found.append({"kind": kind, "ids": {"pci": f"{dev['vendor']}:{dev['device']}"}})
+        # only one board can have a null id (the one TT board), so no two compare None
+        return sorted(found, key=lambda b: (b["kind"], sorted(b["ids"].items())))
+
+    return {"tt_board_present": None if tt_boards is None else bool(tt_boards),
+            **_section("fpga", {"boards": boards})}
 
 
 def document(root="/", site="", hostname="", tt_url="http://127.0.0.1:8765"):
+    _faults.clear()
     peripherals = peripherals_section(root)
-    return {
+    doc = {
         "schema": SCHEMA,
         "machine": machine_section(root),
         "software": software_section(root),
         "connection": connection_section(root, site, hostname),
         "peripherals": peripherals,
-        "fpga": fpga_section(peripherals, _tt_health(tt_url)),
+        "fpga": fpga_section(peripherals, tt_url),
     }
+    _say_faults()
+    return doc
 
 
 if __name__ == "__main__":
