@@ -156,6 +156,20 @@ def test_events_a_broker_missed_are_sent_by_the_agent_in_their_order(broker, eve
     assert [kind for kind, _ in site.got][0] == "registration"  # the site drops events of a machine it does not know
 
 
+def test_beats_without_a_broker_do_not_multiply_an_event(event):
+    """The client keeps what it is given while it is not connected, and sends all of it later."""
+    import fleet_event
+    event(free_port(), "fpga-verified")
+    client = fleet_agent.mqtt_client(mqtt)
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        client.connect("127.0.0.1", silent.getsockname()[1])
+        client.loop_start()
+        assert [fleet_event.send_kept(client, event.spool) for _ in range(3)] == [1, 1, 1]
+        assert len(client._out_messages) == 0
+        client.disconnect()
+        client.loop_stop()
+
+
 def test_the_next_event_takes_the_waiting_ones_with_it(broker, event):
     event(free_port(), "fpga-verifying")
     site = Listener(broker)

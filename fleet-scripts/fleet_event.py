@@ -57,19 +57,31 @@ def keep(spool, topic, payload):
         part.rename(spool / f"{number:08}.json")
 
 
-def send_kept(client, spool=SPOOL, clock=time.monotonic):
+def connected(client, seconds):
+    """Whether the broker accepts the client, waiting up to `seconds` for its answer."""
+    deadline = time.monotonic() + seconds
+    while not client.is_connected():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def send_kept(client, spool=SPOOL, wait=0):
     """Publish what waits, oldest first, each removed once the broker has acknowledged it. Returns how many are left:
-    the first that is not acknowledged ends it."""
+    the first that is not acknowledged ends it. Nothing is published without a connection (`wait`: the seconds it may
+    take), because the client keeps that itself and sends it later, once for every call."""
     spool = pathlib.Path(spool)
-    if not any(spool.glob("*.json")):
-        return 0
-    deadline = clock() + SEND_SECONDS
+    waiting = sorted(spool.glob("*.json"))
+    if not waiting or not connected(client, wait):
+        return len(waiting)
+    deadline = time.monotonic() + SEND_SECONDS
     with locked(spool, "send"):
         waiting = sorted(spool.glob("*.json"))
         for n, path in enumerate(waiting):
             topic, payload = json.loads(path.read_text())
             info = client.publish(topic, json.dumps(payload), qos=1)
-            if not fleet_agent.confirmed([info], min(ACK_SECONDS, deadline - clock())):
+            if not fleet_agent.confirmed([info], min(ACK_SECONDS, deadline - time.monotonic())):
                 return len(waiting) - n
             path.unlink()
     return 0
@@ -112,7 +124,7 @@ def main():
         client.loop_start()
         why = f"no acknowledgement from {cfg['broker']}"
         if kept:
-            sent = send_kept(client, spool) == 0
+            sent = send_kept(client, spool, wait=ACK_SECONDS) == 0
         else:
             sent = fleet_agent.confirmed([client.publish(topic, json.dumps(payload), qos=1)], ACK_SECONDS)
         client.disconnect()
