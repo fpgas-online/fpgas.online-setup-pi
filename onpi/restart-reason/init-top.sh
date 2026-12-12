@@ -1,7 +1,7 @@
 #!/bin/sh
 # /usr/share/initramfs-tools/scripts/init-top/fpgas-restart-reason
 #
-# Says why this Pi started: its power came on, or it was restarted with the power kept (a reboot, a watchdog). The chip
+# Says why this Pi started: a power-on reset, or a restart that kept the power (a reboot, a watchdog). The chip
 # remembers it (PM_RSTS) until the next start. Read here, as the first thing after the kernel, because a Pi with a
 # bad supply may live for seconds only: the line is in the kernel log, so the network console sends it as soon as
 # the network is up (fpgas.online-infra#352). The fleet agent reports the file, which moves to the running system
@@ -33,13 +33,14 @@ esac
 
 # Two flags of the register decide (the names are from raspberrypi/linux#932). They add up until the firmware clears
 # them: a Pi 4 or 5 reads 1000 after its power came on and 1020 after the first reboot. So the watchdog's flag is
-# asked first; a reboot of Linux goes through the watchdog too.
+# asked first; a reboot of Linux goes through the watchdog too. 1000 is no proof that the power was away: a pulled
+# reset line gives it as well, and so can a reboot of a Pi 4B older than Rev 1.4.
 if [ $((0x$value & 0x20)) -ne 0 ]; then
     reason=restart
     words="a restart that kept the power (a reboot or a watchdog)"
 elif [ $((0x$value & 0x1000)) -ne 0 ]; then
-    reason=power-on
-    words="its power came on, or came back"
+    reason=power-on-reset
+    words="a power-on reset: its power came on, or its reset line was pulled"
 else
     reason=unknown
     words="not known"

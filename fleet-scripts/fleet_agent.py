@@ -68,16 +68,21 @@ def uptime_s():
 
 
 def start_reason(path=START_REASON_PATH):
-    """Why this boot began: {"reason": "power-on", "restart" or "unknown",
-    "rsts": the chip's own value}; None where the initramfs could not tell (not a
+    """Why this boot began: {"reason": "power-on-reset", "restart" or
+    "unknown", "rsts": the chip's own value}; None where the initramfs could not tell (not a
     Raspberry Pi, or an older root). Said with the status, not the
     registration: it belongs to the boot, as boot_id does."""
     try:
         with open(path) as f:
-            reason, rsts = f.read().split()
+            text = f.read()
     except FileNotFoundError:
         return None
-    return {"reason": reason, "rsts": rsts}
+    words = text.split()
+    if len(words) != 2:  # said, and no reason to keep the Pi from registering
+        print(f"fleet agent: {path} holds no start reason: {text[:80]!r}",
+              flush=True)
+        return None
+    return {"reason": words[0], "rsts": words[1]}
 
 
 def _now_iso():

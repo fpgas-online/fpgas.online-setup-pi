@@ -34,8 +34,8 @@ def start(request, tmp_path):
 
 
 @pytest.mark.parametrize("value, reason, words", [
-    ("1000", "power-on", "its power came on, or came back"),
-    ("00001000", "power-on", "its power came on, or came back"),  # a Pi 5 writes the zeros
+    ("1000", "power-on-reset", "a power-on reset: its power came on, or its reset line was pulled"),
+    ("00001000", "power-on-reset", "a power-on reset: its power came on, or its reset line was pulled"),  # a Pi 5 writes the zeros
     ("20", "restart", "a restart that kept the power (a reboot or a watchdog)"),
     ("1020", "restart", "a restart that kept the power (a reboot or a watchdog)"),  # the first one after a power-on
     ("0", "unknown", "not known"),

@@ -2,6 +2,8 @@ import json
 import pathlib
 import sys
 
+import pytest
+
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "fleet-scripts"))
 import fleet_agent  # noqa: E402
 import fleet_event  # noqa: E402
@@ -216,12 +218,12 @@ def test_the_acknowledgements_share_one_deadline():
 
 def test_every_status_beat_says_why_the_boot_began(tmp_path, monkeypatch):
     reason = tmp_path / "reason"
-    reason.write_text("power-on 0x1000\n")
+    reason.write_text("power-on-reset 0x1000\n")
     monkeypatch.setattr(fleet_agent.start_reason, "__defaults__", (str(reason),))
     client = FakeClient()
     run(client, lambda: DOC, beats=2)
     beats = [p for topic, p, _ in client.published if topic.endswith("/status") and p["online"]]
-    assert [b["start"] for b in beats] == [{"reason": "power-on", "rsts": "0x1000"}] * 2
+    assert [b["start"] for b in beats] == [{"reason": "power-on-reset", "rsts": "0x1000"}] * 2
 
 
 def test_a_root_that_cannot_tell_sends_no_reason(tmp_path, monkeypatch):
@@ -229,3 +231,10 @@ def test_a_root_that_cannot_tell_sends_no_reason(tmp_path, monkeypatch):
     client = FakeClient()
     run(client, lambda: DOC, beats=1)
     assert next(p for topic, p, _ in client.published if topic.endswith("/status"))["start"] is None
+
+
+@pytest.mark.parametrize("text", ["", "\n", "power-on-reset", "a b c"])
+def test_a_reason_file_that_cannot_be_read_is_said_and_sends_none(tmp_path, capsys, text):
+    (tmp_path / "reason").write_text(text)
+    assert fleet_agent.start_reason(tmp_path / "reason") is None
+    assert "holds no start reason" in capsys.readouterr().out
