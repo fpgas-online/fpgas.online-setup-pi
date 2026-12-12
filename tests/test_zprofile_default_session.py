@@ -409,7 +409,11 @@ def test_a_command_given_to_a_login_shell_runs(server, shell):
 
     for flags in ("-lc", "-ilc"):
         printed = on_a_terminal(server, [shell, flags, argv[-1]], env)
-        assert printed.client.wait(timeout=30) == 5
+        try:
+            returncode = printed.client.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            pytest.fail(f"{shell} {flags} did not end. The terminal shows: {printed()!r}")
+        assert returncode == 5
         assert "the-command-ran" in printed()
     assert server.tmux("list-sessions").returncode != 0, "a command started tmux"
 
