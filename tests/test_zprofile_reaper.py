@@ -15,8 +15,8 @@ the kill, has no client attached and no window that is not also linked into
 promises.
 
 The test runs the zprofile's own reaper lines under zsh: from the "# Reap"
-comment up to but not including the `exec tmux new-session` line (which would
-replace the shell with a tmux client). `tmux` is a zsh function that sends
+comment up to the check that tmux answers. The `exec` lines after it would
+replace the shell. `tmux` is a zsh function that sends
 every call to a private tmux server (`-L <unique name> -f /dev/null`), which
 the fixture kills afterwards, so the user's own tmux server is never touched.
 Some tests wrap that function to make something happen between the reaper's
@@ -58,10 +58,10 @@ TMUX_FUNCTION = 'tmux() { command tmux -L "${TEST_TMUX_SOCKET:?}" -f /dev/null "
 
 
 def reaper_block() -> str:
-    """The zprofile's reaper: from the "# Reap" comment to `exec tmux new-session`."""
+    """The zprofile's reaper: from the "# Reap" comment to the check that tmux answers."""
     lines = ZPROFILE.read_text().splitlines()
     start = next(i for i, line in enumerate(lines) if line.strip().startswith("# Reap"))
-    end = next(i for i in range(start, len(lines)) if lines[i].strip().startswith("exec tmux new-session"))
+    end = next(i for i in range(start, len(lines)) if lines[i].strip().startswith("# tmux may be unable"))
     block = "\n".join(lines[start:end]) + "\n"
     assert "exec" not in block
     return block

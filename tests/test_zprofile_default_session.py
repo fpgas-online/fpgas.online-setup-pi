@@ -67,7 +67,7 @@ def login_block() -> str:
     lines = zprofile_lines()
     start = next(i for i, line in enumerate(lines) if line.lstrip().startswith("if [[") and "STY" in line)
     block = "\n".join(lines[start + 1 : exec_line_index(lines)]) + "\n"
-    assert "exec" not in block
+    assert "exec tmux" not in block
     return block
 
 
@@ -230,6 +230,21 @@ def test_login_gets_a_live_window_of_its_own(server, default_exists):
     assert current[0] not in h
 
 
+def test_a_window_runs_a_login_shell(server):
+    """Only a login shell reads /etc/profile, which puts /sbin and /usr/sbin on a Pi's PATH.
+
+    Without it `i2cdetect` and the like are not found in the shared session."""
+    server.env["TEST_TMUX_CONF"] = str(TMUX_CONF)
+    home = pathlib.Path(server.env["HOME"])
+    (home / ".profile").write_text('echo "$0" > "$HOME/login-shell"\n')
+    server.login()
+    for _ in range(100):
+        if (home / "login-shell").exists() and (home / "login-shell").read_text():
+            return
+        time.sleep(0.05)
+    pytest.fail("the login's window did not run ~/.profile, so its shell is not a login shell")
+
+
 def whole_login_env(server):
     """Environment for `zsh -l` running the shipped zprofile as its .zprofile.
 
@@ -254,6 +269,9 @@ def whole_login_env(server):
         f'[[ $(command -v tmux) == {wrapper} ]] || {{ print -u2 "tmux is not the test wrapper"; exit 97 }}\n'
     )
     (zdotdir / ".zprofile").write_text(guard + zprofile)
+    # Ubuntu's /etc/zsh/zshrc, unlike Debian's, runs compinit, which asks a
+    # question on GitHub's runners ("insecure directories") and waits.
+    (zdotdir / ".zshenv").write_text("skip_global_compinit=1\n")
     return dict(
         server.env,
         ZDOTDIR=str(zdotdir),
@@ -303,3 +321,117 @@ def test_login_on_a_terminal_starts_tmux(server):
     assert group == "default"
     assert session != "default"
     assert server.tmux("has-session", "-t", "=default").returncode == 0
+
+
+def bash_login_env(server):
+    """An account with bash as its shell and this package's files in its home.
+
+    zsh takes its .zprofile from ZDOTDIR (whole_login_env), bash reads HOME."""
+    server.env["TEST_TMUX_CONF"] = str(TMUX_CONF)
+    env = whole_login_env(server)
+    home = pathlib.Path(env["HOME"])
+    (home / ".bash_profile").write_text((ZPROFILE.parent / "bash_profile").read_text())
+    (home / ".profile").write_text('echo "profile in bash=${BASH_VERSION:+yes} tmux=${TMUX:+yes}" >> ~/logins\n')
+    return env
+
+
+def on_a_terminal(server, argv, env):
+    """Start argv on a pty. Returns the function that gives all it has printed so far."""
+    controller, terminal = pty.openpty()
+    client = subprocess.Popen(argv, stdin=terminal, stdout=terminal, stderr=terminal, env=env, start_new_session=True)
+    os.close(terminal)
+    os.set_blocking(controller, False)
+    server.clients.append((client, controller))
+    seen = []
+
+    def printed():
+        try:
+            while data := os.read(controller, 65536):
+                seen.append(data)
+        except OSError:  # nothing more at the moment, or the login has ended
+            pass
+        return b"".join(seen).decode(errors="replace")
+
+    printed.controller, printed.client = controller, client
+    return printed
+
+
+def wait_for(what, true):
+    for _ in range(200):
+        if true():
+            return
+        time.sleep(0.05)
+    pytest.fail(what)
+
+
+def logins(env):
+    path = pathlib.Path(env["HOME"]) / "logins"
+    return path.read_text().splitlines() if path.exists() else []
+
+
+def test_a_bash_login_on_a_terminal_joins_the_session(server):
+    env = bash_login_env(server)
+    on_a_terminal(server, ["bash", "-l"], env)
+    wait_for("no tmux client", lambda: server.tmux("list-clients", "-F", "#{session_group}").stdout == "default\n")
+    wait_for("the window's bash did not read .profile", lambda: logins(env) == ["profile in bash=yes tmux=yes"])
+    assert server.tmux("show-options", "-gv", "default-shell").stdout == "/bin/bash\n"
+
+
+@pytest.mark.parametrize("shell", ["bash", "zsh"])
+@pytest.mark.parametrize("term", ["dumb", "no-such-terminal"])
+def test_a_terminal_tmux_cannot_use_gets_a_bash(server, shell, term):
+    env = bash_login_env(server)
+    printed = on_a_terminal(server, [shell, "-l"], dict(env, TERM=term))
+    wait_for("no bash", lambda: logins(env) == ["profile in bash=yes tmux="])
+    os.write(printed.controller, b"echo still-$((40+2))\n")
+    wait_for("the bash does not answer", lambda: "still-42" in printed())
+    assert f"does not know the terminal '{term}'" in printed()
+    assert printed.client.poll() is None
+    assert server.tmux("list-sessions").returncode != 0, "the login started tmux"
+
+
+@pytest.mark.parametrize("shell", ["bash", "zsh"])
+def test_a_script_on_stdin_runs_in_bash(server, shell):
+    """`ssh host < script`. zsh would refuse the wildcard and not split $a."""
+    env = bash_login_env(server)
+    script = "a='1 2'; for i in $a; do echo $i; done; echo /nothing*; exit 3\n"
+    got = subprocess.run([shell, "-l"], input=script, env=env, capture_output=True, text=True, timeout=30)
+    assert (got.returncode, got.stdout) == (3, "1\n2\n/nothing*\n"), got.stderr
+    assert logins(env) == ["profile in bash=yes tmux="]
+    if shell == "bash":
+        assert got.stderr == ""
+
+
+@pytest.mark.parametrize("shell", ["bash", "zsh"])
+def test_a_command_given_to_a_login_shell_runs(server, shell):
+    """`su - pi -c CMD` and `sudo -iu pi CMD`, from a script and from a terminal."""
+    env = bash_login_env(server)
+    argv = [shell, "-l", "-c", "echo the-command-ran; exit 5"]
+    got = subprocess.run(argv, stdin=subprocess.DEVNULL, env=env, capture_output=True, text=True, timeout=30)
+    assert (got.returncode, got.stdout) == (5, "the-command-ran\n"), got.stderr
+
+    for flags in ("-lc", "-ilc"):
+        printed = on_a_terminal(server, [shell, flags, argv[-1]], env)
+        try:
+            returncode = printed.client.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            pytest.fail(f"{shell} {flags} did not end. The terminal shows: {printed()!r}")
+        assert returncode == 5
+        assert "the-command-ran" in printed()
+    assert server.tmux("list-sessions").returncode != 0, "a command started tmux"
+
+
+@pytest.mark.parametrize("shell", ["bash", "zsh"])
+def test_a_tmux_that_cannot_start_gets_a_bash(server, shell):
+    """tmux refuses a socket directory others can write to (after a visitor's `chmod -R 777 /tmp`)."""
+    env = bash_login_env(server)
+    sockets = server.tmp_path / "sockets"
+    directory = sockets / f"tmux-{os.getuid()}"
+    directory.mkdir(parents=True)
+    directory.chmod(0o777)
+    printed = on_a_terminal(server, [shell, "-l"], dict(env, TMUX_TMPDIR=str(sockets)))
+    wait_for("no bash", lambda: logins(env) == ["profile in bash=yes tmux="])
+    os.write(printed.controller, b"echo still-$((40+2))\n")
+    wait_for("the bash does not answer", lambda: "still-42" in printed())
+    assert "unsafe permissions" in printed()
+    assert printed.client.poll() is None

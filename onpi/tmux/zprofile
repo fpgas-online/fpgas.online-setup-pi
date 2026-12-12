@@ -1,5 +1,11 @@
 #!/bin/zsh
 
+# A login shell that was given a command (`su - pi -c CMD`, `sudo -iu pi CMD`)
+# runs it and nothing else.
+if [[ -n $ZSH_EXECUTION_STRING ]]; then
+	return
+fi
+
 # We store the ssh connection multiplexer sockets in this directory.
 mkdir -p /tmp/ssh
 
@@ -24,9 +30,22 @@ mkdir -p /tmp/ssh
 # something) rename the session from the name tmux gave it to something human
 # usable.
 
+# A login that gets no tmux gets bash. NO_SHARED_SESSION: .bash_profile would
+# come straight back here otherwise.
+export NO_SHARED_SESSION=1
+
 if tmux -V >&2; then
 	echo "tmux found!" >&2
 else
+	exec bash -l
+fi
+
+# tmux ends at once on a terminal it cannot draw on, and the login with it.
+# That is any terminal this machine has no description of (kitty, foot,
+# wezterm and ghostty, on bookworm) and TERM=dumb.
+if [[ -t 0 && -t 1 ]] && ! { tput clear && tput cup 0 0 } >/dev/null 2>&1; then
+	echo "This machine does not know the terminal '$TERM', so you are not in the shared tmux session." >&2
+	echo "To join it, log in with: TERM=xterm-256color ssh ..." >&2
 	exec bash -l
 fi
 
@@ -97,6 +116,14 @@ if [[ -o interactive && -t 0 && -t 1 && ( -z "$STY" ) && (( ! -z "$SSH_CONNECTIO
 			tmux if-shell -F -t "$reap_id" '#{&&:#{==:#{session_attached},0},#{&&:#{||:#{==:$#{session_name},#{session_id}},#{==:#{session_name},default-#{s/^.//:session_id}}},#{==:#{W:#{?#{m/r:(^|#,)default(#,|$),#{window_linked_sessions_list}},,x}},}}}' "kill-session -t '$reap_id'" >/dev/null 2>&1
 		done
 	fi
+	# tmux may be unable to run at all: /tmp is full, or others can write to its
+	# socket directory. The login would end with it.
+	if ! default_error=$(tmux has-session -t '=default' 2>&1); then
+		echo "No shared tmux session: $default_error" >&2
+		exec bash -l
+	fi
+	# exec, so that sshd's child is tmux: the in-use check of fpgas.online-mcp
+	# takes any other child for a command somebody is running.
 	# Join the group of default and start a new window: the login would
 	# otherwise land on the group's first window, the help window h, whose
 	# pane is dead (send-keys C-c above ended its tail).
@@ -104,4 +131,5 @@ if [[ -o interactive && -t 0 && -t 1 && ( -z "$STY" ) && (( ! -z "$SSH_CONNECTIO
 else
         echo "Not starting tmux!" >&2
 	echo "STY='$STY' SSH_CONNECTION='$SSH_CONNECTION' TERM='$TERM'" >&2
+	exec bash -l
 fi
