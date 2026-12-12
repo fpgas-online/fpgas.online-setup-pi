@@ -230,6 +230,21 @@ def test_login_gets_a_live_window_of_its_own(server, default_exists):
     assert current[0] not in h
 
 
+def test_a_window_runs_a_login_shell(server):
+    """Only a login shell reads /etc/profile, which puts /sbin and /usr/sbin on a Pi's PATH.
+
+    Without it `i2cdetect` and the like are not found in the shared session."""
+    server.env["TEST_TMUX_CONF"] = str(TMUX_CONF)
+    home = pathlib.Path(server.env["HOME"])
+    (home / ".profile").write_text('echo "$0" > "$HOME/login-shell"\n')
+    server.login()
+    for _ in range(100):
+        if (home / "login-shell").exists() and (home / "login-shell").read_text():
+            return
+        time.sleep(0.05)
+    pytest.fail("the login's window did not run ~/.profile, so its shell is not a login shell")
+
+
 def whole_login_env(server):
     """Environment for `zsh -l` running the shipped zprofile as its .zprofile.
 
