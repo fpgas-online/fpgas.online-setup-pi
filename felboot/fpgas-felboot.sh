@@ -16,6 +16,8 @@ markers="${FPGAS_FELBOOT_MARKERS:-/run/fpgas-felboot}"
 busnum=$(<"$sysfs/busnum")
 devnum=$(<"$sysfs/devnum")
 target=$(printf '%03d:%03d' "$busnum" "$devnum")
+# the marker is about the newest start of the board, not about any before it
+rm -f "$markers/$dev"
 
 for attempt in 1 2 3; do
     if sunxi-fel --dev "$target" uboot "$image"; then
