@@ -6,7 +6,9 @@ Publishes a retained registration document, a retained 60 s status beat
 it vanishing), and a shutdown status + event on SIGTERM. Re-collects the
 document every 6 h or on SIGHUP -- and on every beat for the first hour
 after boot, while the Pi settles -- and republishes registration only when
-the fingerprint changes.
+the fingerprint changes. A document with fields that could not be read is
+collected again at every beat, and held back while the fault may pass
+(Collector).
 
 Config: /etc/fpgas-online/fleet.toml (site, broker, port — no credentials,
 the site broker's LAN listener is anonymous). stdlib + python3-paho-mqtt.
@@ -37,12 +39,63 @@ SETTLE_SECONDS = 60 * 60
 # before the agent tells systemd it is ready anyway (a broker that is down
 # must not hold up the FPGA boot check, which is After= this unit).
 READY_WAIT_SECONDS = 30
+# A registration that could not be read whole (collect.py: null fields) does
+# not replace a complete one until this many collections in a row, a beat
+# apart, were incomplete: a passing fault never shows, a lasting one does
+# within minutes.
+FAULTS_HELD = 3
+# There is nothing to hold at the start, so the first document is read once
+# more, after this long, when something in it was not read. Once: the start
+# has a time limit (fleet-agent.service, TimeoutStartSec).
+START_RETRY_SECONDS = 5
+# Null at every start, until the boot check is done (SETTLE_SECONDS above):
+# no reason to read the first document again.
+EXPECTED_AT_START = {"fpga.tt_board_present"}
 
 
 def fingerprint(doc):
     # MUST stay byte-identical to fleet.services.fingerprint on the server
     canonical = json.dumps(doc, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def not_read(doc):
+    """The fields of a registration that are null: collect.py did not read them."""
+    return {f"{name}.{field}" for name, section in doc.items() if isinstance(section, dict)
+            for field, value in section.items() if value is None}
+
+
+class Collector:
+    """collect_fn, with the last complete document held through a passing
+    fault (FAULTS_HELD)."""
+
+    def __init__(self, collect_fn, sleep_fn):
+        self.collect_fn, self.sleep_fn = collect_fn, sleep_fn
+        self.started = False
+        self.complete = None  # the document to hold, while there is one
+        self.faults = 0  # incomplete collections in a row: collect again at the next beat
+
+    def __call__(self):
+        doc = self.collect_fn()
+        if not self.started and not_read(doc) - EXPECTED_AT_START:
+            self.sleep_fn(START_RETRY_SECONDS)
+            doc = self.collect_fn()
+        self.started = True
+        missing = not_read(doc)
+        if not missing:
+            self.complete, self.faults = doc, 0
+            return doc
+        self.faults += 1
+        if self.complete is None:
+            return doc
+        fields = ", ".join(sorted(missing))
+        if self.faults < FAULTS_HELD:
+            if self.faults == 1:
+                print(f"fleet agent: keeping the last complete registration for now; not read: {fields}", flush=True)
+            return self.complete
+        print(f"fleet agent: still not read, registered as null: {fields}", flush=True)
+        self.complete = None
+        return doc
 
 
 def load_config(path=CONFIG_PATH):
@@ -131,6 +184,7 @@ def run(cfg, client, collect_fn, now_fn=_now_iso, sleep_fn=time.sleep,
     except ValueError:  # not the main thread (tests)
         pass
 
+    collect_fn = Collector(collect_fn, sleep_fn)
     doc = collect_fn()
     serial = doc["machine"]["serial"]
     t = topics(cfg["site"], serial)
@@ -159,7 +213,7 @@ def run(cfg, client, collect_fn, now_fn=_now_iso, sleep_fn=time.sleep,
             notify_fn("READY=1")
             first = []
         beat += 1
-        if (recollect or beat % recollect_every == 0
+        if (recollect or collect_fn.faults or beat % recollect_every == 0
                 or uptime_fn() < SETTLE_SECONDS):
             recollect.clear()
             doc = collect_fn()
