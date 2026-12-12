@@ -1,5 +1,11 @@
 #!/bin/zsh
 
+# A login shell that was given a command (`su - pi -c CMD`, `sudo -iu pi CMD`)
+# runs it and nothing else.
+if [[ -n $ZSH_EXECUTION_STRING ]]; then
+	return
+fi
+
 # We store the ssh connection multiplexer sockets in this directory.
 mkdir -p /tmp/ssh
 
@@ -110,6 +116,14 @@ if [[ -o interactive && -t 0 && -t 1 && ( -z "$STY" ) && (( ! -z "$SSH_CONNECTIO
 			tmux if-shell -F -t "$reap_id" '#{&&:#{==:#{session_attached},0},#{&&:#{||:#{==:$#{session_name},#{session_id}},#{==:#{session_name},default-#{s/^.//:session_id}}},#{==:#{W:#{?#{m/r:(^|#,)default(#,|$),#{window_linked_sessions_list}},,x}},}}}' "kill-session -t '$reap_id'" >/dev/null 2>&1
 		done
 	fi
+	# tmux may be unable to run at all: /tmp is full, or others can write to its
+	# socket directory. The login would end with it.
+	if ! default_error=$(tmux has-session -t '=default' 2>&1); then
+		echo "No shared tmux session: $default_error" >&2
+		exec bash -l
+	fi
+	# exec, so that sshd's child is tmux: the in-use check of fpgas.online-mcp
+	# takes any other child for a command somebody is running.
 	# Join the group of default and start a new window: the login would
 	# otherwise land on the group's first window, the help window h, whose
 	# pane is dead (send-keys C-c above ended its tail).

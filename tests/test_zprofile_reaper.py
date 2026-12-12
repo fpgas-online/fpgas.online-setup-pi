@@ -58,10 +58,10 @@ TMUX_FUNCTION = 'tmux() { command tmux -L "${TEST_TMUX_SOCKET:?}" -f /dev/null "
 
 
 def reaper_block() -> str:
-    """The zprofile's reaper: from the "# Reap" comment to `exec tmux new-session`."""
+    """The zprofile's reaper: from the "# Reap" comment to the check that tmux answers."""
     lines = ZPROFILE.read_text().splitlines()
     start = next(i for i, line in enumerate(lines) if line.strip().startswith("# Reap"))
-    end = next(i for i in range(start, len(lines)) if lines[i].strip().startswith("exec tmux new-session"))
+    end = next(i for i in range(start, len(lines)) if lines[i].strip().startswith("# tmux may be unable"))
     block = "\n".join(lines[start:end]) + "\n"
     assert "exec" not in block
     return block

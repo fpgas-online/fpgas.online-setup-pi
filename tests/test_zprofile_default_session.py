@@ -67,7 +67,7 @@ def login_block() -> str:
     lines = zprofile_lines()
     start = next(i for i, line in enumerate(lines) if line.lstrip().startswith("if [[") and "STY" in line)
     block = "\n".join(lines[start + 1 : exec_line_index(lines)]) + "\n"
-    assert "exec" not in block
+    assert "exec tmux" not in block
     return block
 
 
@@ -397,3 +397,34 @@ def test_a_script_on_stdin_runs_in_bash(server, shell):
     assert logins(env) == ["profile in bash=yes tmux="]
     if shell == "bash":
         assert got.stderr == ""
+
+
+@pytest.mark.parametrize("shell", ["bash", "zsh"])
+def test_a_command_given_to_a_login_shell_runs(server, shell):
+    """`su - pi -c CMD` and `sudo -iu pi CMD`, from a script and from a terminal."""
+    env = bash_login_env(server)
+    argv = [shell, "-l", "-c", "echo the-command-ran; exit 5"]
+    got = subprocess.run(argv, stdin=subprocess.DEVNULL, env=env, capture_output=True, text=True, timeout=30)
+    assert (got.returncode, got.stdout) == (5, "the-command-ran\n"), got.stderr
+
+    for flags in ("-lc", "-ilc"):
+        printed = on_a_terminal(server, [shell, flags, argv[-1]], env)
+        assert printed.client.wait(timeout=30) == 5
+        assert "the-command-ran" in printed()
+    assert server.tmux("list-sessions").returncode != 0, "a command started tmux"
+
+
+@pytest.mark.parametrize("shell", ["bash", "zsh"])
+def test_a_tmux_that_cannot_start_gets_a_bash(server, shell):
+    """tmux refuses a socket directory others can write to (after a visitor's `chmod -R 777 /tmp`)."""
+    env = bash_login_env(server)
+    sockets = server.tmp_path / "sockets"
+    directory = sockets / f"tmux-{os.getuid()}"
+    directory.mkdir(parents=True)
+    directory.chmod(0o777)
+    printed = on_a_terminal(server, [shell, "-l"], dict(env, TMUX_TMPDIR=str(sockets)))
+    wait_for("no bash", lambda: logins(env) == ["profile in bash=yes tmux="])
+    os.write(printed.controller, b"echo still-$((40+2))\n")
+    wait_for("the bash does not answer", lambda: "still-42" in printed())
+    assert "unsafe permissions" in printed()
+    assert printed.client.poll() is None
