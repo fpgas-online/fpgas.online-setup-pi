@@ -12,7 +12,7 @@ ELSEWHERE = {
     "fpgas-cam.service": "fpgas-online/fpgas.online-cam, nfpm.yaml",
     "fpgas-tt.service": "fpgas-online/fpgas.online-tt",
     "ssh.service": "Debian, openssh-server",
-    "network-online.target": "systemd", "time-sync.target": "systemd", "systemd-user-sessions.target": "systemd",
+    "network-online.target": "systemd", "time-sync.target": "systemd", "systemd-user-sessions.service": "systemd",
 }
 
 
@@ -24,6 +24,11 @@ def test_every_unit_a_drop_in_names_exists(dropin):
     assert units and units - ours <= set(ELSEWHERE)
     for unit in ours:
         assert (REPO / "onpi/fleet/stage-dropins" / (unit.split("@")[1].removesuffix(".service") + ".conf")).exists()
+
+
+def test_an_event_that_fails_does_not_fail_the_camera():
+    commands = re.findall(r"^Exec\w+=(.*)$", (REPO / "onpi/fleet/fpgas-cam-event.conf").read_text(), re.M)
+    assert commands and all(command.startswith("-") for command in commands)
 
 
 def test_the_camera_s_event_is_packaged_on_both_sides():
