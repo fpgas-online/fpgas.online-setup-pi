@@ -1,6 +1,11 @@
 import json
+import os
 import pathlib
+import signal
+import socket
 import sys
+import time
+import types
 
 import pytest
 
@@ -45,6 +50,9 @@ class FakeClient:
 
     def disconnect(self):
         self.calls.append(("disconnect",))
+
+    def loop_stop(self):
+        self.calls.append(("loop_stop",))
 
 
 def run(client, collect_fn, beats, recollect_every=360, uptime=10**6):
@@ -92,7 +100,7 @@ def test_shutdown_publishes_offline_status_and_event():
     assert last_status == {"online": False, "reason": "shutdown"}
     events = [p for t, p, r in client.published if t == event_topic]
     assert events and events[-1]["stage"] == "shutdown"
-    assert client.calls[-1] == ("disconnect",)
+    assert client.calls[-2:] == [("disconnect",), ("loop_stop",)]
 
 
 def test_load_config_and_topics(tmp_path):
@@ -187,7 +195,6 @@ def test_ready_anyway_when_the_broker_does_not_acknowledge():
 
 
 def test_sd_notify_sends_to_the_socket(tmp_path, monkeypatch):
-    import socket
     path = str(tmp_path / "notify")
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as server:
         server.bind(path)
@@ -330,3 +337,60 @@ def test_the_agent_stops_when_the_pi_has_no_serial():
     with pytest.raises(SystemExit):
         run(client, collect_fn, beats=1)
     assert client.calls == []  # nothing said under an empty name
+
+
+def test_a_stop_does_not_wait_for_the_next_beat():
+    """It took up to 60 s, and held up the Pi's reboot for as long."""
+    slept = []
+
+    def sleep(seconds):
+        slept.append(seconds)
+        if len(slept) == 3:
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(0.01)
+
+    before = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+    client = FakeClient()
+    try:
+        fleet_agent.run(CFG, client, lambda: DOC, sleep_fn=sleep, uptime_fn=lambda: 10**6, notify_fn=lambda m: None)
+    finally:
+        for s, handler in before.items():
+            signal.signal(s, handler)
+    assert slept == [1, 1, 1]
+    assert client.published[-1][1]["stage"] == "shutdown"
+    # acknowledged before the DISCONNECT, which is out before the thread ends
+    assert [c[0] for c in client.calls[-4:]] == ["acked", "acked", "disconnect", "loop_stop"]
+
+
+def test_sighup_is_answered_within_a_second():
+    """It used to wait for the next beat, up to a minute."""
+    slept, collected = [], []
+
+    def sleep(seconds):
+        slept.append(seconds)
+        if len(slept) == 2:
+            os.kill(os.getpid(), signal.SIGHUP)
+            time.sleep(0.01)
+    before = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+    try:
+        fleet_agent.run(CFG, FakeClient(), lambda: collected.append(len(slept)) or DOC, sleep_fn=sleep, beats=2,
+                        uptime_fn=lambda: 10**6, notify_fn=lambda m: None)
+    finally:
+        for s, handler in before.items():
+            signal.signal(s, handler)
+    assert collected == [0, 2]
+
+
+def test_the_agent_as_started_sends_what_waits(monkeypatch, tmp_path):
+    (tmp_path / "fleet.toml").write_text('site = "welland"\nbroker = "10.21.0.1"\nport = 1883\n')
+    paho, package, client = (types.ModuleType(n) for n in ("paho", "paho.mqtt", "paho.mqtt.client"))
+    paho.mqtt, package.client = package, client
+    for module in (paho, package, client):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    delivered = []
+    monkeypatch.setattr(fleet_agent, "mqtt_client", lambda mqtt: FakeClient())
+    monkeypatch.setattr(fleet_event, "deliver", lambda *args: delivered.append(args))
+    monkeypatch.setattr(fleet_agent, "run", lambda cfg, client, collect_fn, kept_fn: kept_fn())
+    monkeypatch.setattr(sys, "argv", ["fleet_agent.py", "--config", str(tmp_path / "fleet.toml")])
+    fleet_agent.main()
+    assert delivered == [(client, "10.21.0.1", 1883)]

@@ -3,7 +3,8 @@
 
 Publishes a retained registration document, a retained 60 s status beat
 (with a retained LWT so the broker flips the Pi offline within seconds of
-it vanishing), and a shutdown status + event on SIGTERM. Re-collects the
+it vanishing), and a shutdown status + event on SIGTERM. Sends the boot events
+fleet-event could not (fleet_event.py). Re-collects the
 document every 6 h or on SIGHUP -- and on every beat for the first hour
 after boot, while the Pi settles -- and republishes registration only when
 the fingerprint changes. A document with fields that could not be read is
@@ -51,6 +52,10 @@ START_RETRY_SECONDS = 5
 # Null at every start, until the boot check is done (SETTLE_SECONDS above):
 # until it has been read once, a document that lacks only this is complete.
 EXPECTED_AT_START = {"fpga.tt_board_present"}
+# How long a stop waits for the broker to have the last two messages. Without
+# the wait the program ended before they and the DISCONNECT were out, and the
+# broker then said "connection-lost" for an orderly stop.
+STOP_WAIT_SECONDS = 5
 
 
 def fingerprint(doc):
@@ -145,10 +150,30 @@ def mqtt_client(mqtt):
 
     paho 2.0 added CallbackAPIVersion and wants it passed explicitly; 1.6.1
     has no such attribute, so naming it unconditionally crashed the agent on
-    every bookworm Pi. Nothing here registers a callback, so the two APIs
-    behave the same for this code."""
+    every bookworm Pi. The two callbacks take what either version passes: the
+    reason is the one after the flags, and 1.x's on_disconnect has no flags."""
     api = getattr(mqtt, "CallbackAPIVersion", None)
-    return mqtt.Client(api.VERSION2) if api else mqtt.Client()
+    client = mqtt.Client(api.VERSION2) if api else mqtt.Client()
+    said = []  # the last thing said: a client that tries for ever says each new thing once
+
+    def say(words):
+        if said != [words]:
+            said[:] = [words]
+            print(f"fleet: {words}", flush=True)
+
+    def on_connect(client, userdata, flags, reason, *properties):
+        if reason == 0:
+            said and say("connected to the broker again")
+        else:
+            say(f"the broker refuses the connection: {reason if api else mqtt.connack_string(reason)}")
+
+    def on_disconnect(client, userdata, *args):
+        reason = args[1] if api else args[0]
+        if reason != 0 and not (said and said[0].startswith("the broker refuses")):
+            say(f"the connection to the broker is lost: {reason if api else mqtt.error_string(reason)}")
+
+    client.on_connect, client.on_disconnect = on_connect, on_disconnect
+    return client
 
 
 def sd_notify(message):
@@ -183,10 +208,11 @@ def status_payload(boot_id, uptime_s, fingerprint):
 
 def run(cfg, client, collect_fn, now_fn=_now_iso, sleep_fn=time.sleep,
         beats=None, recollect_every=RECOLLECT_EVERY, uptime_fn=uptime_s,
-        notify_fn=sd_notify):
+        notify_fn=sd_notify, kept_fn=None):
     """The agent loop. client/collect_fn/sleep_fn/uptime_fn/notify_fn
     injectable for tests; beats=None runs until SIGTERM/SIGINT, an integer
     runs that many status beats then shuts down (as if signalled).
+    kept_fn() sends the events that wait (fleet_event.deliver).
 
     Ready (systemd Type=notify) once the broker has acknowledged the
     registration and the first status: the FPGA boot check is After= this
@@ -229,6 +255,8 @@ def run(cfg, client, collect_fn, now_fn=_now_iso, sleep_fn=time.sleep,
                       "registration yet; carrying on", flush=True)
             notify_fn("READY=1")
             first = []
+        if kept_fn:  # after the registration: the site drops an event of a machine it does not know
+            kept_fn()
         beat += 1
         if (recollect or collect_fn.again or beat % recollect_every == 0
                 or uptime_fn() < SETTLE_SECONDS):
@@ -240,20 +268,28 @@ def run(cfg, client, collect_fn, now_fn=_now_iso, sleep_fn=time.sleep,
                 client.publish(t["registration"], json.dumps(doc),
                                qos=1, retain=True)
         if beats is None or beat < beats:
-            sleep_fn(BEAT_SECONDS)
+            for _ in range(BEAT_SECONDS):  # by the second: sleep() goes on after a signal
+                if stopping or recollect:
+                    break
+                sleep_fn(1)
 
-    client.publish(t["status"],
-                   json.dumps({"online": False, "reason": "shutdown"}),
-                   qos=1, retain=True)
-    client.publish(t["event"],
-                   json.dumps({"stage": "shutdown", "boot_id": boot_id(),
-                               "ts": now_fn(), "detail": {}}),
-                   qos=1)
+    last = [client.publish(t["status"],
+                           json.dumps({"online": False, "reason": "shutdown"}),
+                           qos=1, retain=True),
+            client.publish(t["event"],
+                           json.dumps({"stage": "shutdown", "boot_id": boot_id(),
+                                       "ts": now_fn(), "detail": {}}),
+                           qos=1)]
+    if not confirmed(last, STOP_WAIT_SECONDS):
+        print("fleet agent: the broker has not acknowledged the shutdown",
+              flush=True)
     client.disconnect()
+    client.loop_stop()
 
 
 def main():
     import collect
+    import fleet_event
     import paho.mqtt.client as mqtt
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -267,7 +303,8 @@ def main():
         return collect.document(site=cfg["site"])
 
     client = mqtt_client(mqtt)
-    run(cfg, client, collect_fn)
+    run(cfg, client, collect_fn,
+        kept_fn=lambda: fleet_event.deliver(mqtt, cfg["broker"], cfg["port"]))
 
 
 if __name__ == "__main__":
