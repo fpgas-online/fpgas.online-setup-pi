@@ -46,6 +46,16 @@ contents:
   - src: onpi/fleet/stage-dropins/tt-daemon-up.conf
     dst: /usr/lib/systemd/system/fpgas-fleet-event@tt-daemon-up.service.d/stage.conf
 
+  # --- why this Pi started: kernel log line and /run file, from the initramfs (onpi/restart-reason/) ---
+  - src: onpi/restart-reason/init-top.sh
+    dst: /usr/share/initramfs-tools/scripts/init-top/fpgas-restart-reason
+    file_info:
+      mode: 0755
+  - src: onpi/restart-reason/hook.sh
+    dst: /usr/share/initramfs-tools/hooks/fpgas-restart-reason
+    file_info:
+      mode: 0755
+
   # --- tmux / shell configs (onpi/tmux/) ---
   - src: onpi/tmux/zshrc
     dst: /etc/skel/.zshrc
