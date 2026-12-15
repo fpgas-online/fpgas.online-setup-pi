@@ -17,10 +17,10 @@ ConditionPathExists=/etc/fpgas-online/fleet.toml
 # which the site drops for a machine that has not registered. The agent says
 # ready after READY_WAIT_SECONDS even if the broker has not answered. A broker
 # it cannot reach fails the start within seconds (paho's 5 s connect timeout;
-# Restart= tries again), and TimeoutStartSec bounds a slow collect plus the
+# Restart= tries again), and TimeoutStartSec bounds two slow collects plus the
 # wait: either way the check, which is only ordered after this unit, goes on.
 Type=notify
-TimeoutStartSec=90
+TimeoutStartSec=120
 ExecStart=/usr/bin/python3 /usr/local/lib/fpgas-online/fleet/fleet_agent.py
 Restart=always
 RestartSec=10

@@ -7,6 +7,8 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/python3 /usr/local/lib/fpgas-online/fleet/fleet_event.py %i
+# not sent yet, but kept: the agent sends it
+SuccessExitStatus=75
 
 [Install]
 WantedBy=multi-user.target

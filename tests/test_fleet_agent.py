@@ -1,6 +1,13 @@
 import json
+import os
 import pathlib
+import signal
+import socket
 import sys
+import time
+import types
+
+import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent / "fleet-scripts"))
 import fleet_agent  # noqa: E402
@@ -43,6 +50,9 @@ class FakeClient:
 
     def disconnect(self):
         self.calls.append(("disconnect",))
+
+    def loop_stop(self):
+        self.calls.append(("loop_stop",))
 
 
 def run(client, collect_fn, beats, recollect_every=360, uptime=10**6):
@@ -90,7 +100,7 @@ def test_shutdown_publishes_offline_status_and_event():
     assert last_status == {"online": False, "reason": "shutdown"}
     events = [p for t, p, r in client.published if t == event_topic]
     assert events and events[-1]["stage"] == "shutdown"
-    assert client.calls[-1] == ("disconnect",)
+    assert client.calls[-2:] == [("disconnect",), ("loop_stop",)]
 
 
 def test_load_config_and_topics(tmp_path):
@@ -185,7 +195,6 @@ def test_ready_anyway_when_the_broker_does_not_acknowledge():
 
 
 def test_sd_notify_sends_to_the_socket(tmp_path, monkeypatch):
-    import socket
     path = str(tmp_path / "notify")
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as server:
         server.bind(path)
@@ -212,3 +221,176 @@ def test_the_acknowledgements_share_one_deadline():
     assert fleet_agent.confirmed(infos, 30, clock=lambda: now[0]) is False
     assert given == [30, 0.0] and now[0] == 30
 
+
+
+REG_TOPIC = "fpgas/welland/pi/c36b093f773d46b8/registration"
+FULL = {**DOC, "software": {"packages": {"fpgas-online-setup-pi": "1.2"}}, "fpga": {"tt_board_present": False}}
+GAP = {**FULL, "software": {"packages": None}}
+NO_BRIDGE = {**FULL, "fpga": {"tt_board_present": None}}
+
+
+def registered(docs, uptime=10**6, retried=False):
+    """What an agent that collects `docs`, one a beat, registers; and what it
+    slept. `retried`: the first two are both collected at the start."""
+    client, docs, slept = FakeClient(), list(docs), []
+    beats = len(docs) - (2 if retried else 1)
+    fleet_agent.run(CFG, client, lambda: docs.pop(0), sleep_fn=slept.append, beats=beats,
+                    recollect_every=360 if uptime >= fleet_agent.SETTLE_SECONDS else 1,
+                    uptime_fn=lambda: uptime, notify_fn=lambda m: None)
+    return [p for t, p, r in client.published if t == REG_TOPIC], slept
+
+
+def test_a_passing_fault_does_not_replace_a_complete_registration(capsys):
+    docs, _ = registered([FULL, GAP, GAP, FULL], uptime=120)
+    assert docs == [FULL]
+    out = capsys.readouterr().out
+    assert out.count("software.packages") == 1 and "keeping" in out
+
+
+def test_a_fault_that_lasts_is_registered_as_it_is():
+    docs, _ = registered([FULL] + [GAP] * fleet_agent.FAULTS_HELD + [FULL], uptime=120)
+    assert docs == [FULL, GAP, FULL]
+
+
+def test_a_fault_at_the_start_is_looked_at_again_before_the_first_registration():
+    docs, slept = registered([GAP, FULL, FULL], uptime=120, retried=True)
+    assert docs == [FULL] and slept[0] == fleet_agent.START_RETRY_SECONDS
+    docs, slept = registered([GAP, GAP, FULL], uptime=120, retried=True)
+    assert docs == [GAP, FULL]  # the Pi registers all the same: the boot check waits for that
+
+
+def test_the_tt_bridge_not_up_yet_does_not_hold_up_the_start():
+    # it starts after the boot check, which is After= this unit
+    docs, slept = registered([NO_BRIDGE, FULL], uptime=120)
+    assert docs == [NO_BRIDGE, FULL] and fleet_agent.START_RETRY_SECONDS not in slept
+
+
+def test_a_passing_fault_does_not_show_while_the_tt_bridge_is_not_up_yet():
+    gap = {**GAP, "fpga": {"tt_board_present": None}}
+    docs, _ = registered([NO_BRIDGE, gap, gap, NO_BRIDGE, FULL], uptime=120)
+    assert docs == [NO_BRIDGE, FULL]
+
+
+def test_a_tt_bridge_that_goes_away_later_is_a_fault_like_any_other():
+    docs, _ = registered([FULL, NO_BRIDGE, NO_BRIDGE, FULL], uptime=120)
+    assert docs == [FULL]
+    docs, _ = registered([NO_BRIDGE, FULL] + [NO_BRIDGE] * fleet_agent.FAULTS_HELD, uptime=120)
+    assert docs == [NO_BRIDGE, FULL, NO_BRIDGE]
+
+
+def test_faults_are_counted_from_the_last_complete_reading():
+    docs, _ = registered([FULL, GAP, GAP, FULL, GAP, FULL], uptime=120)
+    assert docs == [FULL]
+
+
+def test_the_agent_goes_back_to_its_usual_pace_once_everything_is_read():
+    count = []
+    docs = [FULL, GAP, FULL]
+
+    def collect_fn():
+        count.append(1)
+        return docs.pop(0) if docs else FULL
+    # a reading at beat 10 that fails, the next one at once, and then at beat 20
+    fleet_agent.run(CFG, FakeClient(), collect_fn, sleep_fn=lambda s: None, beats=25, recollect_every=10,
+                    uptime_fn=lambda: 10**6, notify_fn=lambda m: None)
+    assert len(count) == 4
+
+
+def test_a_lasting_fault_is_said_once(capsys):
+    registered([FULL] + [GAP] * 8, uptime=120)
+    assert capsys.readouterr().out.count("still not read") == 1
+
+
+def collects(*results):
+    """A collect_fn that gives these, one a call; a SystemExit is raised."""
+    results = list(results)
+
+    def collect_fn():
+        result = results.pop(0)
+        if isinstance(result, SystemExit):
+            raise result
+        return result
+    return collect_fn
+
+
+def test_a_serial_not_read_once_does_not_end_a_running_agent(capsys):
+    gone = SystemExit("no serial")
+    collector = fleet_agent.Collector(collects(FULL, gone, gone, FULL, gone, gone, gone), lambda s: None)
+    assert [collector() for _ in range(6)] == [FULL] * 6
+    assert "no serial; keeping the last registration" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        collector()
+    # nor while something else has not been read for long
+    collector = fleet_agent.Collector(collects(FULL, GAP, GAP, GAP, GAP, gone, gone, GAP, gone), lambda s: None)
+    assert [collector() for _ in range(9)] == [FULL] * 3 + [GAP] * 6
+
+
+def test_an_incomplete_registration_is_collected_again_at_the_next_beat_once_settled():
+    docs, _ = registered([GAP, GAP, FULL], retried=True)  # beats far apart: RECOLLECT_EVERY
+    assert docs == [GAP, FULL]
+
+
+def test_the_agent_stops_when_the_pi_has_no_serial():
+    def collect_fn():
+        raise SystemExit("no serial")
+    client = FakeClient()
+    with pytest.raises(SystemExit):
+        run(client, collect_fn, beats=1)
+    assert client.calls == []  # nothing said under an empty name
+
+
+def test_a_stop_does_not_wait_for_the_next_beat():
+    """It took up to 60 s, and held up the Pi's reboot for as long."""
+    slept = []
+
+    def sleep(seconds):
+        slept.append(seconds)
+        if len(slept) == 3:
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(0.01)
+
+    before = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+    client = FakeClient()
+    try:
+        fleet_agent.run(CFG, client, lambda: DOC, sleep_fn=sleep, uptime_fn=lambda: 10**6, notify_fn=lambda m: None)
+    finally:
+        for s, handler in before.items():
+            signal.signal(s, handler)
+    assert slept == [1, 1, 1]
+    assert client.published[-1][1]["stage"] == "shutdown"
+    # acknowledged before the DISCONNECT, which is out before the thread ends
+    assert [c[0] for c in client.calls[-4:]] == ["acked", "acked", "disconnect", "loop_stop"]
+
+
+def test_sighup_is_answered_within_a_second():
+    """It used to wait for the next beat, up to a minute."""
+    slept, collected = [], []
+
+    def sleep(seconds):
+        slept.append(seconds)
+        if len(slept) == 2:
+            os.kill(os.getpid(), signal.SIGHUP)
+            time.sleep(0.01)
+    before = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+    try:
+        fleet_agent.run(CFG, FakeClient(), lambda: collected.append(len(slept)) or DOC, sleep_fn=sleep, beats=2,
+                        uptime_fn=lambda: 10**6, notify_fn=lambda m: None)
+    finally:
+        for s, handler in before.items():
+            signal.signal(s, handler)
+    assert collected == [0, 2]
+
+
+def test_the_agent_as_started_sends_what_waits(monkeypatch, tmp_path):
+    (tmp_path / "fleet.toml").write_text('site = "welland"\nbroker = "10.21.0.1"\nport = 1883\n')
+    paho, package, client = (types.ModuleType(n) for n in ("paho", "paho.mqtt", "paho.mqtt.client"))
+    paho.mqtt, package.client = package, client
+    for module in (paho, package, client):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    delivered = []
+    monkeypatch.setattr(fleet_agent, "mqtt_client", lambda mqtt: FakeClient())
+    monkeypatch.setattr(fleet_event, "deliver", lambda *args: delivered.append(args))
+    monkeypatch.setattr(fleet_agent, "run", lambda cfg, client, collect_fn, kept_fn: kept_fn())
+    monkeypatch.setattr(sys, "argv", ["fleet_agent.py", "--config", str(tmp_path / "fleet.toml")])
+    fleet_agent.main()
+    assert delivered == [(client, "10.21.0.1", 1883)]
