@@ -55,6 +55,12 @@ contents:
     dst: /etc/skel/.zprofile
   - src: onpi/tmux/tmux.conf
     dst: /etc/skel/.tmux.conf
+  - src: onpi/tmux/tmux-help
+    dst: /usr/share/fpgas-online-setup-pi/tmux-help
+  - src: onpi/tmux/plain
+    dst: /usr/local/bin/plain
+    file_info:
+      mode: 0755
 
   # --- pistat services (onpi/) ---
   - src: onpi/pistat_ssh.service
