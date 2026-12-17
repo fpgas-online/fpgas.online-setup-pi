@@ -518,8 +518,11 @@ def test_the_help_window_is_a_live_tail(server):
     """Not a dead pane: tools that read tmux took that for a program running (setup-pi #37)."""
     server.env["TEST_TMUX_CONF"] = str(TMUX_CONF)
     server.login()
-    h = [p for p in panes(server) if p[1] == "h"]
-    assert len(h) == 1 and h[0][2:] == ["tail", "0"], panes(server)
+    # For a moment after it is made, the pane's command is tmux's own fork, then bash, then cat.
+    wait_for(
+        f"the help window is not one live tail: {panes(server)}",
+        lambda: [p[2:] for p in panes(server) if p[1] == "h"] == [["tail", "0"]],
+    )
 
 
 @pytest.mark.parametrize("how", ["terminal-closed", "detached"])
@@ -550,6 +553,25 @@ def test_a_window_with_a_program_running_stays(server):
     drop(server, second)
     time.sleep(1)
     assert mine in windows(server), "a window with a program running was closed"
+
+
+def test_a_window_with_a_job_left_by_a_subshell_stays(server):
+    """`(sleep 300 &)` is no child of the shell, but it runs on the window's terminal."""
+    server.env["TEST_TMUX_CONF"] = str(TMUX_CONF)
+    server.login()
+    second = server.login()
+    mine = own_window(server, second)
+    wait_for("the login's shell did not start", lambda: any(p[0] == mine and p[2] == "bash" for p in panes(server)))
+    marker = pathlib.Path(server.env["HOME"]) / "orphan-started"
+    server.tmux("send-keys", "-t", mine, f"(sleep 300 & echo $! > {marker})", "Enter")
+    wait_for("the subshell's job did not start", lambda: marker.exists() and marker.read_text().strip())
+    pid = int(marker.read_text())
+    try:
+        drop(server, second)
+        time.sleep(1)
+        assert mine in windows(server), "a window with a job running on its terminal was closed"
+    finally:
+        os.kill(pid, 9)
 
 
 def test_a_window_somebody_else_looks_at_stays(server):
