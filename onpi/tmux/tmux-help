@@ -1,0 +1,17 @@
+
+This is the shared tmux session "default". Everybody logged in to this
+board sees every window and can type in it, also after you have left.
+Never type or show a password or a token here.
+
+  Ctrl-b n        next window          Ctrl-b c   a new window
+  Ctrl-b w        list all windows     Ctrl-b d   leave (detach)
+  exit            close your window; you then see another one
+
+Your window and what runs in it stay after you leave, until the board
+restarts. (Ctrl-a works in place of Ctrl-b.)
+
+A shell outside the session, that nobody else sees: add "-t ... plain"
+to your ssh command, e.g.  ssh -t -p PORT pi@HOST plain
+The web terminal always joins the session.
+
+This window is the help: its program has ended, so it says "Pane is dead".

@@ -1,0 +1,12 @@
+#!/bin/sh
+# plain: a login shell outside the shared tmux session.
+#
+#   ssh -t pi@<board> plain        (with your usual ssh options, e.g. -p PORT)
+#
+# Every login with a terminal joins the session `default`, where everybody on
+# the board sees every window (~/.bash_profile, ~/.zprofile). A command given
+# to ssh is no login, so this one runs; NO_SHARED_SESSION tells the login bash
+# it starts to stay out (.bash_profile) and gives it /etc/profile's PATH.
+# -t is needed for a prompt: without a terminal there is nothing to type into.
+export NO_SHARED_SESSION=1
+exec bash -l "$@"

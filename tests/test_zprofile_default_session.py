@@ -62,6 +62,17 @@ def exec_line_index(lines):
     return next(i for i, line in enumerate(lines) if line.strip().startswith("exec tmux new-session"))
 
 
+HELP = ZPROFILE.parent / "tmux-help"
+
+
+def session_vars() -> str:
+    """The zprofile's SHARED_SESSION_* settings, with the help text from this checkout (the package puts it in
+    /usr/share)."""
+    lines = [line for line in zprofile_lines() if line.startswith("SHARED_SESSION_")]
+    assert {line.split("=", 1)[0] for line in lines} == {"SHARED_SESSION_HELP", "SHARED_SESSION_HINT"}
+    return "\n".join(lines) + f"\nSHARED_SESSION_HELP={HELP}\n"
+
+
 def login_block() -> str:
     """The zprofile lines a login runs before `exec tmux new-session`."""
     lines = zprofile_lines()
@@ -85,7 +96,6 @@ class Server:
         self.socket = f"setup-pi-test-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         home = tmp_path / "home"
         home.mkdir()
-        (home / ".tmux-help").write_text("help\n")
         self.env = {k: v for k, v in os.environ.items() if k != "TMUX"}
         self.env.update(HOME=str(home), TEST_TMUX_SOCKET=self.socket, TERM="xterm-256color")
         self.clients = []
@@ -95,13 +105,13 @@ class Server:
 
     def run_login_block(self):
         script = self.tmp_path / "login.zsh"
-        script.write_text(TMUX_FUNCTION + login_block())
+        script.write_text(TMUX_FUNCTION + session_vars() + login_block())
         return subprocess.run(["zsh", "-f", str(script)], env=self.env, capture_output=True, text=True, timeout=30)
 
     def login(self):
         """A whole login on a pty: the block, then the exec line's command. Returns its session."""
         script = self.tmp_path / "login-attached.zsh"
-        script.write_text(TMUX_FUNCTION + login_block() + login_command())
+        script.write_text(TMUX_FUNCTION + session_vars() + login_block() + login_command())
         before = set(self.tmux("list-clients", "-F", "#{client_tty}").stdout.split())
         controller, terminal = pty.openpty()
         client = subprocess.Popen(
@@ -435,3 +445,34 @@ def test_a_tmux_that_cannot_start_gets_a_bash(server, shell):
     wait_for("the bash does not answer", lambda: "still-42" in printed())
     assert "unsafe permissions" in printed()
     assert printed.client.poll() is None
+
+
+def test_help_window_shows_the_help(server):
+    """Window h shows the whole help file, with the way out and the plain command."""
+    result = server.run_login_block()
+    assert server.tmux("has-session", "-t", "=default").returncode == 0, result.stderr
+
+    for _ in range(100):
+        # The visible screen only: what a login sees. tmux puts the first line of a respawned pane's output
+        # into the history (tmux 3.8), so the help text starts with a blank line.
+        shown = server.tmux("capture-pane", "-p", "-t", "=default:h").stdout
+        if "plain" in shown:
+            break
+        time.sleep(0.05)
+    title = next(line for line in HELP.read_text().splitlines() if line)
+    assert title in shown  # all of it, not tail's last ten lines
+    assert "Ctrl-b d" in shown and "ssh -t -p PORT pi@HOST plain" in shown
+
+
+def test_a_login_is_told_the_way_out(server):
+    """Joining shows the hint in the status line; tmux keeps it in its message log."""
+    server.login()
+    hint = next(line for line in zprofile_lines() if line.startswith("SHARED_SESSION_HINT=")).split("=", 1)[1]
+    hint = hint.strip("'")
+    assert "plain" in hint and "Ctrl-b d" in hint
+
+    for _ in range(100):
+        if hint in server.tmux("show-messages").stdout:
+            break
+        time.sleep(0.05)
+    assert hint in server.tmux("show-messages").stdout
