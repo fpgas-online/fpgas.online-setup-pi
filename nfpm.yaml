@@ -9,6 +9,7 @@ depends:
   - sunxi-tools   # felboot: sunxi-fel
   - zsh
   - tmux
+  - procps   # tmux-tidy: ps --ppid
   - vim
   - expect
   - python3
@@ -59,6 +60,10 @@ contents:
     dst: /usr/share/fpgas-online-setup-pi/tmux-help
   - src: onpi/tmux/plain
     dst: /usr/local/bin/plain
+    file_info:
+      mode: 0755
+  - src: onpi/tmux/tmux-tidy
+    dst: /usr/share/fpgas-online-setup-pi/tmux-tidy
     file_info:
       mode: 0755
 

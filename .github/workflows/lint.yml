@@ -34,10 +34,11 @@ jobs:
       matrix:
         debian: [bookworm, trixie]
     steps:
-      - name: Install zsh, tmux and python3
+      - name: Install zsh, tmux, procps and python3
         run: |
           apt-get update
-          apt-get install -y zsh tmux python3 ca-certificates
+          # procps: tmux-tidy's ps, a dependency of the package
+          apt-get install -y zsh tmux procps python3 ca-certificates
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - name: Run the zprofile tests

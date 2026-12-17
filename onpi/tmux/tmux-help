@@ -7,11 +7,11 @@ Never type or show a password or a token here.
   Ctrl-b w        list all windows     Ctrl-b d   leave (detach)
   exit            close your window; you then see another one
 
-Your window and what runs in it stay after you leave, until the board
-restarts. (Ctrl-a works in place of Ctrl-b.)
+When you leave, your window closes if nothing runs in it. A program you
+leave running keeps its window, for everybody; once the program has ended,
+the window closes the next time somebody leaves or logs in. (Ctrl-a works
+in place of Ctrl-b.)
 
 A shell outside the session, that nobody else sees: add "-t ... plain"
 to your ssh command, e.g.  ssh -t -p PORT pi@HOST plain
 The web terminal always joins the session.
-
-This window is the help: its program has ended, so it says "Pane is dead".
