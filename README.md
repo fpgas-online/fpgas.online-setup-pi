@@ -22,7 +22,7 @@ Deployment is managed by the `onpi` Ansible role in [fpgas.online-infra](https:/
 
 ## What It Provides
 
-- **Shell environment** -- zsh and tmux configuration: every login with a terminal joins the shared tmux session `default` (the help window `h` and a status-line hint say how to leave), and `ssh -t pi@<board> plain` gives a login shell outside it (`onpi/tmux/plain`).
+- **Shell environment** -- zsh and tmux configuration: every login with a terminal joins the shared tmux session `default` (the help window `h` and a status-line hint say how to leave), and `ssh -t pi@<board> plain` gives a login shell outside it (`onpi/tmux/plain`). When a login leaves, its window closes if only an idle shell is left in it; a window with a program running stays (`onpi/tmux/tmux-tidy`, run by tmux's client-detached hook and at each login).
 - **FPGA board detection** -- systemd services (`arty_here`, `arty_blink`, `arty_wire`) that detect and interact with attached Arty A7 boards.
 - **Status reporting** -- `pistat` systemd services backed by Python scripts that report Pi health and state to the central server.
 - **Console banner** -- login banner showing node identity and status.

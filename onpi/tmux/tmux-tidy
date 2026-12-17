@@ -1,0 +1,57 @@
+#!/bin/sh
+# tmux-tidy: close the windows of logins that have left, when nothing runs in them.
+#
+# Every login gets a window of its own in the shared session `default` (the
+# zprofile marks it with the window option @login, the name of the login's own
+# session). When a login's client goes, by Ctrl-b d or by its terminal closing
+# (ssh dropped, the board page closed), the shared session's client-detached
+# hook runs this; each login runs it too, which catches anything a hook missed.
+#
+# A window is closed only when all of these hold, checked by tmux itself in the
+# same command as the kill:
+#   - it is a login's window (@login set) whose session has no client attached;
+#   - no client is looking at it (somebody else may have switched to it);
+#   - it has one pane, alive, running a shell (bash, zsh or sh) ...
+# and, checked just before, that shell has no child process and nothing else
+# runs on the pane's terminal (a job a subshell left behind, `(cmd &)`, is no
+# child of the shell but keeps its terminal): the shell is at its prompt. Anything
+# else is kept: a program left running in the shared session is what the session
+# is for.
+#
+# Run by tmux (run-shell), so $TMUX names the server. It prints nothing, as
+# run-shell would show it to whoever is looking; problems go to syslog.
+
+log() { logger -t tmux-tidy -- "$*"; }
+
+windows=$(tmux list-windows -t '=default' -F '#{window_id} #{pane_pid} #{pane_tty} #{@login}' 2>&1) || {
+	log "list-windows: $windows"
+	exit 0
+}
+
+printf '%s\n' "$windows" | while read -r id pid tty login; do
+	[ -n "$login" ] || continue
+	case "$id" in @*) ;; *) continue ;; esac
+	# A child of the pane's shell, or any other process on its terminal, is a
+	# program or a job running in it. ps exits 1 when it finds none; anything it
+	# prints then is a real problem, and the window is kept.
+	case "$tty" in /dev/*) ;; *) continue ;; esac
+	if others=$(ps -o pid= --ppid "$pid" -t "${tty#/dev/}" 2>&1); then
+		others=$(printf '%s\n' "$others" | while read -r p; do [ "$p" = "$pid" ] || echo "$p"; done)
+		[ -z "$others" ] || continue
+	else
+		[ -z "$others" ] || { log "ps --ppid $pid -t $tty: $others"; continue; }
+	fi
+	# The login's own session: gone (nothing listed), or no client attached.
+	# Not display-message: it falls back to another session when its target
+	# is missing.
+	attached=$(tmux list-sessions -F '#{session_attached}' -f "#{==:#{session_name},$login}" 2>&1) || {
+		log "list-sessions: $attached"
+		continue
+	}
+	case "$attached" in "" | 0) ;; *) continue ;; esac
+	# The rest is checked by tmux in the same command as the kill. A comma
+	# inside the format is written #, so tmux does not split the argument.
+	out=$(tmux if-shell -F -t "$id" "#{&&:#{==:#{window_panes},1},#{&&:#{==:#{pane_dead},0},#{&&:#{==:#{window_active_clients},0},#{&&:#{m/r:^-?(bash|zsh|sh)\$,#{pane_current_command}},#{==:#{@login},$login}}}}}" \
+		"kill-window -t $id" 2>&1) || log "window $id: $out"
+done
+exit 0

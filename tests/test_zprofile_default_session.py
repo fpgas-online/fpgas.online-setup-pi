@@ -63,14 +63,19 @@ def exec_line_index(lines):
 
 
 HELP = ZPROFILE.parent / "tmux-help"
+TIDY = ZPROFILE.parent / "tmux-tidy"
 
 
 def session_vars() -> str:
-    """The zprofile's SHARED_SESSION_* settings, with the help text from this checkout (the package puts it in
-    /usr/share)."""
+    """The zprofile's SHARED_SESSION_* settings, with the help text and tmux-tidy from this checkout (the package
+    puts them in /usr/share)."""
     lines = [line for line in zprofile_lines() if line.startswith("SHARED_SESSION_")]
-    assert {line.split("=", 1)[0] for line in lines} == {"SHARED_SESSION_HELP", "SHARED_SESSION_HINT"}
-    return "\n".join(lines) + f"\nSHARED_SESSION_HELP={HELP}\n"
+    assert {line.split("=", 1)[0] for line in lines} == {
+        "SHARED_SESSION_HELP",
+        "SHARED_SESSION_TIDY",
+        "SHARED_SESSION_HINT",
+    }
+    return "\n".join(lines) + f"\nSHARED_SESSION_HELP={HELP}\nSHARED_SESSION_TIDY={TIDY}\n"
 
 
 def login_block() -> str:
@@ -225,7 +230,7 @@ def test_racing_first_logins_print_nothing(server):
 
 @pytest.mark.parametrize("default_exists", [False, True], ids=["first-login", "later-login"])
 def test_login_gets_a_live_window_of_its_own(server, default_exists):
-    """The help window h is a dead pane; a login must land on a new, live window."""
+    """A login must land on a new window of its own, not on the help window h."""
     server.env["TEST_TMUX_CONF"] = str(TMUX_CONF)
     if default_exists:
         server.run_login_block()
@@ -453,8 +458,7 @@ def test_help_window_shows_the_help(server):
     assert server.tmux("has-session", "-t", "=default").returncode == 0, result.stderr
 
     for _ in range(100):
-        # The visible screen only: what a login sees. tmux puts the first line of a respawned pane's output
-        # into the history (tmux 3.8), so the help text starts with a blank line.
+        # The visible screen only: what a login sees.
         shown = server.tmux("capture-pane", "-p", "-t", "=default:h").stdout
         if "plain" in shown:
             break
@@ -476,3 +480,107 @@ def test_a_login_is_told_the_way_out(server):
             break
         time.sleep(0.05)
     assert hint in server.tmux("show-messages").stdout
+
+
+# --- the help window is no program, and a login's idle window goes when the login does (setup-pi #37, #38) ---
+
+
+def panes(server):
+    """Every pane of default: window id, name, current command, dead."""
+    out = server.tmux(
+        "list-panes", "-s", "-t", "=default", "-F", "#{window_id} #{window_name} #{pane_current_command} #{pane_dead}"
+    ).stdout
+    return [line.split() for line in out.splitlines()]
+
+
+def own_window(server, session):
+    return server.tmux("display-message", "-p", "-t", f"={session}:", "#{window_id}").stdout.strip()
+
+
+def windows(server):
+    return server.tmux("list-windows", "-t", "=default", "-F", "#{window_id}").stdout.split()
+
+
+def client_of(server, session):
+    out = server.tmux("list-clients", "-F", "#{client_tty} #{client_session}").stdout
+    return next(line.split()[0] for line in out.splitlines() if line.split()[1] == session)
+
+
+def drop(server, session):
+    """The login's terminal goes away, as when ssh drops or the board page is closed."""
+    tty = client_of(server, session)
+    # The tmux client on that tty is killed outright, as a hung-up terminal leaves it no say.
+    out = server.tmux("list-clients", "-F", "#{client_pid} #{client_tty}").stdout
+    os.kill(next(int(line.split()[0]) for line in out.splitlines() if line.split()[1] == tty), 9)
+
+
+def test_the_help_window_is_a_live_tail(server):
+    """Not a dead pane: tools that read tmux took that for a program running (setup-pi #37)."""
+    server.env["TEST_TMUX_CONF"] = str(TMUX_CONF)
+    server.login()
+    # For a moment after it is made, the pane's command is tmux's own fork, then bash, then cat.
+    wait_for(
+        f"the help window is not one live tail: {panes(server)}",
+        lambda: [p[2:] for p in panes(server) if p[1] == "h"] == [["tail", "0"]],
+    )
+
+
+@pytest.mark.parametrize("how", ["terminal-closed", "detached"])
+def test_a_login_s_idle_window_goes_when_the_login_does(server, how):
+    server.env["TEST_TMUX_CONF"] = str(TMUX_CONF)
+    first = server.login()
+    second = server.login()
+    mine = own_window(server, second)
+    assert mine in windows(server)
+    if how == "detached":
+        server.tmux("detach-client", "-t", client_of(server, second))
+    else:
+        drop(server, second)
+    wait_for(f"window {mine} of a login that left, with an idle shell, is still there", lambda: mine not in windows(server))
+    # The other login's window and the help window stay.
+    assert own_window(server, first) in windows(server)
+    assert any(p[1] == "h" for p in panes(server))
+
+
+def test_a_window_with_a_program_running_stays(server):
+    server.env["TEST_TMUX_CONF"] = str(TMUX_CONF)
+    server.login()
+    second = server.login()
+    mine = own_window(server, second)
+    wait_for("the login's shell did not start", lambda: any(p[0] == mine and p[2] == "bash" for p in panes(server)))
+    server.tmux("send-keys", "-t", mine, "sleep 300", "Enter")
+    wait_for("sleep did not start", lambda: any(p[0] == mine and p[2] == "sleep" for p in panes(server)))
+    drop(server, second)
+    time.sleep(1)
+    assert mine in windows(server), "a window with a program running was closed"
+
+
+def test_a_window_with_a_job_left_by_a_subshell_stays(server):
+    """`(sleep 300 &)` is no child of the shell, but it runs on the window's terminal."""
+    server.env["TEST_TMUX_CONF"] = str(TMUX_CONF)
+    server.login()
+    second = server.login()
+    mine = own_window(server, second)
+    wait_for("the login's shell did not start", lambda: any(p[0] == mine and p[2] == "bash" for p in panes(server)))
+    marker = pathlib.Path(server.env["HOME"]) / "orphan-started"
+    server.tmux("send-keys", "-t", mine, f"(sleep 300 & echo $! > {marker})", "Enter")
+    wait_for("the subshell's job did not start", lambda: marker.exists() and marker.read_text().strip())
+    pid = int(marker.read_text())
+    try:
+        drop(server, second)
+        time.sleep(1)
+        assert mine in windows(server), "a window with a job running on its terminal was closed"
+    finally:
+        os.kill(pid, 9)
+
+
+def test_a_window_somebody_else_looks_at_stays(server):
+    server.env["TEST_TMUX_CONF"] = str(TMUX_CONF)
+    first = server.login()
+    second = server.login()
+    mine = own_window(server, second)
+    server.tmux("select-window", "-t", f"={first}:{mine}")
+    wait_for("the first login does not show the second's window", lambda: own_window(server, first) == mine)
+    drop(server, second)
+    time.sleep(1)
+    assert mine in windows(server), "a window another login was looking at was closed"

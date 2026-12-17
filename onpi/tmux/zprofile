@@ -34,9 +34,11 @@ mkdir -p /tmp/ssh
 # come straight back here otherwise.
 export NO_SHARED_SESSION=1
 
-# The help window's text, and the line a login sees when it joins (plain is
+# The help window's text, the script that closes the windows of logins that
+# have left, and the line a login sees when it joins (plain is
 # /usr/local/bin/plain, from this package).
 SHARED_SESSION_HELP=/usr/share/fpgas-online-setup-pi/tmux-help
+SHARED_SESSION_TIDY=/usr/share/fpgas-online-setup-pi/tmux-tidy
 SHARED_SESSION_HINT='Shared session: everybody on this board sees this window. Leave: Ctrl-b d. Help: window h. Own shell: ssh -t ... plain'
 
 if tmux -V >&2; then
@@ -90,11 +92,11 @@ if [[ -o interactive && -t 0 && -t 1 && ( -z "$STY" ) && (( ! -z "$SSH_CONNECTIO
 		if [[ -n $default_member ]]; then
 			tmux new-session -d -s default -t "$default_member" >/dev/null 2>&1
 		else
-			# The help window: the help text, then a dead pane that keeps it on
-			# show and keeps default alive. remain-on-exit is set before the
-			# text is printed (respawn-pane), or a quick program would end and
-			# take the window, and default, with it.
-			tmux new-session -d -s default -n h "sleep 60" \; setw remain-on-exit on \; respawn-pane -k "cat $SHARED_SESSION_HELP" >/dev/null 2>&1
+			# The help window: the help text, then a tail that runs on to keep
+			# it on show and keep default alive. Not a dead pane kept by
+			# remain-on-exit: tools that read tmux took that for a program
+			# (setup-pi #37); a lone tail is what they already pass over.
+			tmux new-session -d -s default -n h "cat '$SHARED_SESSION_HELP'; exec tail -f /dev/null" >/dev/null 2>&1
 		fi
 	fi
 	# Reap any unnamed sessions which don't have anything attached: sessions in
@@ -131,14 +133,22 @@ if [[ -o interactive && -t 0 && -t 1 && ( -z "$STY" ) && (( ! -z "$SSH_CONNECTIO
 		echo "No shared tmux session: $default_error" >&2
 		exec bash -l
 	fi
+	# When a login's client goes (Ctrl-b d, or its terminal closed: ssh dropped,
+	# the board page closed), close its window if only an idle shell is left in
+	# it (setup-pi #38; tmux-tidy says exactly when). Set at every login, so a
+	# server started by an older version gets it too; and tidied now as well,
+	# in case a hook was missed. Quietly: as a racing login may do the same.
+	tmux set-hook -g client-detached "run-shell -b '$SHARED_SESSION_TIDY'" >/dev/null 2>&1
+	tmux run-shell -b "$SHARED_SESSION_TIDY" >/dev/null 2>&1
 	# exec, so that sshd's child is tmux: the in-use check of fpgas.online-mcp
 	# takes any other child for a command somebody is running.
 	# Join the group of default and start a new window: the login would
-	# otherwise land on the group's first window, the help window h, whose
-	# pane is dead (its cat of the help text has ended).
+	# otherwise land on the group's first window, the help window h.
+	# The window is marked with the login's own session (@login), which is how
+	# tmux-tidy knows whose it is.
 	# The way out and to a plain shell, in the status line for 15 s (also in the
 	# web terminal, which has no other way to a shell outside the session).
-	exec tmux new-session -t default \; new-window \; display-message -d 15000 "$SHARED_SESSION_HINT"
+	exec tmux new-session -t default \; new-window \; set-option -wF @login '#{session_name}' \; display-message -d 15000 "$SHARED_SESSION_HINT"
 else
         echo "Not starting tmux!" >&2
 	echo "STY='$STY' SSH_CONNECTION='$SSH_CONNECTION' TERM='$TERM'" >&2
