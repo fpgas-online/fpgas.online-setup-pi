@@ -182,7 +182,7 @@ def run(cfg, client, collect_fn, now_fn=_now_iso, sleep_fn=time.sleep,
                                "boot_id": this_boot}),
                    qos=1, retain=True)
     client.publish(t["event"],
-                   json.dumps({"stage": "shutdown", "boot_id": boot_id(),
+                   json.dumps({"stage": "shutdown", "boot_id": this_boot,
                                "ts": now_fn(), "detail": {}}),
                    qos=1)
     client.disconnect()
