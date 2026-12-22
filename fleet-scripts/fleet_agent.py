@@ -134,9 +134,15 @@ def run(cfg, client, collect_fn, now_fn=_now_iso, sleep_fn=time.sleep,
     doc = collect_fn()
     serial = doc["machine"]["serial"]
     t = topics(cfg["site"], serial)
-    # LWT before connect: the broker owns the offline transition
+    # LWT before connect: the broker owns the offline transition. It names
+    # this boot: after a power cut the broker keeps this session until its
+    # keepalive runs out (1.5 x 60 s) and sends the will then, when the next
+    # boot's agent may be online already, and the site applies an offline
+    # only to the boot it names (fpgas.online-site issue 286).
+    this_boot = boot_id()
     client.will_set(t["status"],
-                    json.dumps({"online": False, "reason": "connection-lost"}),
+                    json.dumps({"online": False, "reason": "connection-lost",
+                                "boot_id": this_boot}),
                     qos=1, retain=True)
     client.connect(cfg["broker"], cfg["port"])
     client.loop_start()
@@ -172,7 +178,8 @@ def run(cfg, client, collect_fn, now_fn=_now_iso, sleep_fn=time.sleep,
             sleep_fn(BEAT_SECONDS)
 
     client.publish(t["status"],
-                   json.dumps({"online": False, "reason": "shutdown"}),
+                   json.dumps({"online": False, "reason": "shutdown",
+                               "boot_id": this_boot}),
                    qos=1, retain=True)
     client.publish(t["event"],
                    json.dumps({"stage": "shutdown", "boot_id": boot_id(),

@@ -52,13 +52,15 @@ def run(client, collect_fn, beats, recollect_every=360, uptime=10**6):
                     notify_fn=lambda m: client.calls.append(("notify", m)))
 
 
-def test_lwt_set_retained_on_status_topic_before_connect():
+def test_lwt_set_retained_on_status_topic_before_connect(monkeypatch):
+    monkeypatch.setattr(fleet_agent, "boot_id", lambda: "b1")
     client = FakeClient()
     run(client, lambda: DOC, beats=0)
     will, connect = client.calls[0], client.calls[1]
     assert will[0] == "will_set" and connect[0] == "connect"
     assert will[1] == "fpgas/welland/pi/c36b093f773d46b8/status"
-    assert will[2] == {"online": False, "reason": "connection-lost"}
+    # it names its boot: the site applies an offline only to that boot (fpgas.online-site issue 286)
+    assert will[2] == {"online": False, "reason": "connection-lost", "boot_id": "b1"}
     assert will[3] is True  # retained
 
 
@@ -78,16 +80,18 @@ def test_status_beats_carry_online_and_fingerprint():
     beats = [p for t, p, r in client.published if t == status_topic and p["online"]]
     assert len(beats) == 2
     assert beats[0]["fingerprint"] == fleet_agent.fingerprint(DOC)
+    assert beats[0]["boot_id"] == fleet_agent.boot_id()  # the boot the will names
     assert beats[0]["ts"]  # ISO timestamp present
 
 
-def test_shutdown_publishes_offline_status_and_event():
+def test_shutdown_publishes_offline_status_and_event(monkeypatch):
+    monkeypatch.setattr(fleet_agent, "boot_id", lambda: "b1")
     client = FakeClient()
     run(client, lambda: DOC, beats=1)
     status_topic = "fpgas/welland/pi/c36b093f773d46b8/status"
     event_topic = "fpgas/welland/pi/c36b093f773d46b8/event"
     last_status = [p for t, p, r in client.published if t == status_topic][-1]
-    assert last_status == {"online": False, "reason": "shutdown"}
+    assert last_status == {"online": False, "reason": "shutdown", "boot_id": "b1"}
     events = [p for t, p, r in client.published if t == event_topic]
     assert events and events[-1]["stage"] == "shutdown"
     assert client.calls[-1] == ("disconnect",)
