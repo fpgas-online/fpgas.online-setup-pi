@@ -20,7 +20,9 @@ a failure instead.
 import os
 import pathlib
 import pty
+import select
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -61,7 +63,33 @@ def _wait_for(predicate, what, timeout=10.0):
         if predicate():
             return
         time.sleep(0.05)
-    pytest.fail(f"timed out waiting for {what}")
+    pytest.fail(f"timed out waiting for {what() if callable(what) else what}")
+
+
+def _printed(fd):
+    """What the client has written to its terminal so far, without blocking."""
+    out = b""
+    while select.select([fd], [], [], 0.1)[0]:
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        out += chunk
+    return out
+
+
+def _reap(pid, timeout=10.0):
+    """Wait for the client to exit; kill it and fail if it is still there after `timeout`."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if os.waitpid(pid, os.WNOHANG) != (0, 0):
+            return
+        time.sleep(0.05)
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+    pytest.fail("the tmux client did not exit after kill-server")
 
 
 def received(tmp_path, keys):
@@ -72,7 +100,8 @@ def received(tmp_path, keys):
     reader = tmp_path / "reader.py"
     reader.write_text(READER)
     log = tmp_path / "received.log"
-    env = dict(os.environ, TMUX_TMPDIR=str(sockets))
+    # A client needs a terminal type it knows; CI runners set none.
+    env = dict(os.environ, TMUX_TMPDIR=str(sockets), TERM="xterm-256color")
     env.pop("TMUX", None)
     tmux = ["tmux", "-L", f"t44-{uuid.uuid4().hex[:8]}", "-f", str(TMUX_CONF)]
     subprocess.run(tmux + ["new-session", "-d", "-x", "80", "-y", "24",
@@ -84,16 +113,18 @@ def received(tmp_path, keys):
         if client == 0:
             os.execvpe("tmux", tmux + ["attach"], env)
         _wait_for(lambda: subprocess.run(tmux + ["list-clients"], env=env, capture_output=True,
-                                         text=True).stdout.strip(), "the client to attach")
+                                         text=True).stdout.strip(),
+                  lambda: f"the client to attach; it printed {_printed(fd)!r}")
         time.sleep(0.5)
         for key in keys + [b"q"]:
             os.write(fd, key)
             time.sleep(0.3)
         _wait_for(lambda: "71" in log.read_text(), "the reader to receive q")
     finally:
+        # The server may already be gone: its only pane's program ends on `q`.
         subprocess.run(tmux + ["kill-server"], env=env, capture_output=True)
         if client:
-            os.waitpid(client, 0)
+            _reap(client)
     return bytes.fromhex("".join(log.read_text().splitlines()[1:]))
 
 
