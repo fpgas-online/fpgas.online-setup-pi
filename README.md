@@ -4,7 +4,7 @@ Configuration and services for Raspberry Pi nodes in the fpgas.online FPGA-as-a-
 
 ## Overview
 
-This repository contains everything needed to configure a Raspberry Pi as an fpgas.online node: shell environment setup, FPGA board detection services, status reporting, network interface naming, and SSH configuration. The contents are packaged as a `.deb` and deployed via the fpgas.online APT repository.
+This repository contains what configures a Raspberry Pi as an fpgas.online node: the shell environment, the fleet agent, FEL boot of Allwinner boards, network interface naming and an sshd setting. The contents are packaged as a `.deb` and deployed via the fpgas.online APT repository.
 
 fpgas.online uses PoE-powered, network-booted Raspberry Pis, each connected to an FPGA board (Arty A7, NeTV2, Fomu, TinyTapeout). This package turns a bare Pi into a managed node. Its fleet agent reports the Pi's registration and status to the site. Its FEL boot host loads U-Boot into an Allwinner board that appears in FEL mode on the Pi's USB.
 
