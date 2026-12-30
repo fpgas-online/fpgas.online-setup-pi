@@ -1,3 +1,4 @@
+# shellcheck shell=sh
 printf "\nRaspberry Pi FPGA gateway node.\n\n"
 cat /sys/firmware/devicetree/base/model
 printf "\nSerial Number:"
